@@ -31,7 +31,49 @@ DISCORD_OWNER_ID = os.getenv("DISCORD_OWNER_ID", "").strip()
 # Credentials & Security
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash",
+    ).split(",")
+    if m.strip()
+]
+GEMINI_AUTO_FALLBACK = os.getenv("GEMINI_AUTO_FALLBACK", "1") == "1"
+
+BUILTIN_GEMINI_MODELS = [
+    {
+        "id": "gemini-3.5-flash-lite",
+        "label": "Gemini 3.5 Flash-Lite",
+        "tier": "Free / Primary",
+        "description": "Model utama super cepat untuk chat harian & respons singkat.",
+    },
+    {
+        "id": "gemini-2.5-flash-lite",
+        "label": "Gemini 2.5 Flash-Lite",
+        "tier": "Free Tier",
+        "description": "Model ringan dengan latensi rendah & kuota free tier lega.",
+    },
+    {
+        "id": "gemini-2.5-flash",
+        "label": "Gemini 2.5 Flash",
+        "tier": "Free Tier",
+        "description": "Model seimbang untuk penalaran, ringkasan, dan tool calling.",
+    },
+    {
+        "id": "gemini-2.0-flash",
+        "label": "Gemini 2.0 Flash",
+        "tier": "Free Tier",
+        "description": "Cadangan stabil untuk ketersediaan lintas region & free tier.",
+    },
+    {
+        "id": "gemini-2.5-pro",
+        "label": "Gemini 2.5 Pro",
+        "tier": "Pro / Reasoning",
+        "description": "Penalaran mendalam & coding kompleks (bergantung kuota akun).",
+    },
+]
 
 ADAPTER_SERVICE_TOKEN = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()
 ADAPTER_SHARED_SECRET = os.getenv("ADAPTER_SHARED_SECRET", "").strip()

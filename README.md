@@ -29,17 +29,26 @@ Designed to run natively on **Windows 10/11**, **Linux**, and **Raspberry Pi** w
    git clone <your-repo-url> MyPrivateBot
    cd MyPrivateBot
    ```
-2. **Run setup**:
+2. **Run setup** (double-click **`setup_windows.bat`** in File Explorer, or run from PowerShell):
    ```powershell
-   .\setup_windows.ps1
+   powershell -ExecutionPolicy Bypass -File .\setup_windows.ps1
    ```
-   The wizard creates `.venv`, installs dependencies, generates strong random encryption/HMAC/TOTP secrets, asks for your Gemini API key & optional Discord token, and initializes the SQLite database.
+   The wizard creates `.venv`, installs dependencies (including the Windows tray & live-log desktop app), generates strong random encryption/HMAC/TOTP secrets, configures your Gemini API key & optional Discord token, initializes SQLite, and creates a Desktop shortcut.
 3. **Start MyPrivateBot**:
-   Double-click `start_windows.bat` or run:
-   ```powershell
-   .\.venv\Scripts\python.exe run.py
-   ```
+   Double-click your **Desktop shortcut** (`MyPrivateBot` / your configured `BOT_NAME`) or **`start_windows.bat`** to run in the background with a System Tray icon, live error/log viewer GUI, and automatic browser launch.
 4. Open `http://127.0.0.1:8000/` for the Web Control Plane, or `http://127.0.0.1:8000/chat` for Focus Chat.
+
+### Updating Without Losing Config or Database
+Run **`update_windows.bat`** (Windows) or **`./deploy/update_linux.sh`** (Linux/Pi):
+- Automatically creates a timestamped hot SQLite backup in `backups/`
+- Pulls repository updates via `git pull --ff-only`
+- Preserves your `.env` and appends only new default keys from `.env.example`
+- Runs idempotent SQLite migrations without resetting existing records
+
+### Multi-Model Gemini & Live Logs
+- Default primary model: `gemini-3.5-flash-lite` with automatic fallback (`gemini-2.5-flash-lite, gemini-2.5-flash, gemini-2.0-flash`) on quota (`429`) or availability (`404`/`503`) errors.
+- Switch active models anytime via the top header dropdown, **Models & Google**, Focus Chat (`/chat`), or `!model <model_id>`.
+- Inspect live server/API errors in **Live Logs & Audit** in the Web UI or from **Live Logs & Errors** in the Windows tray menu.
 
 ### Tip: Windows App-Window Hotkey (Sidebar Alternative)
 1. Open `http://127.0.0.1:8000/chat` in Microsoft Edge or Chrome.

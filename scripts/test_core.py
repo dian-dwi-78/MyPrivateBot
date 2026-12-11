@@ -348,8 +348,73 @@ async def run_core_tests():
                     await db.delete_mqtt_topic(tid_pub)
                 print("[PASS] 09. Schedules v2 & MQTT !send Verified")
 
+                # 10. Multi-Model Gemini Switcher, Fallback & Live Logs API
+                r_mod_get = await client.get("/v1/dashboard/models", headers=csrf_headers)
+                assert r_mod_get.status_code == 200 and r_mod_get.json()["active_model"]
+                r_mod_set = await client.post("/v1/dashboard/models", headers=csrf_headers, json={
+                    "active_model": "gemini-3.5-flash-lite",
+                    "fallback_models": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+                    "auto_fallback": True,
+                })
+                assert r_mod_set.status_code == 200 and r_mod_set.json()["active_model"] == "gemini-3.5-flash-lite"
+
+                b_mod_cmd = json.dumps({
+                    "platform": "discord",
+                    "external_id": str(DISCORD_OWNER_ID),
+                    "channel_id": "dm",
+                    "message_id": f"mod_{time.time()}",
+                    "text": f"{PREFIX}model gemini-2.5-flash-lite",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_mod_cmd = await client.post("/v1/chat", content=b_mod_cmd, headers=sign_hmac(b_mod_cmd))
+                assert r_mod_cmd.status_code == 200 and "gemini-2.5-flash-lite" in r_mod_cmd.json()["text"]
+
+                # Simulate primary model 404/429 and verify automatic fallback to next candidate
+                from google.genai.errors import APIError
+                called_models = []
+                orig_client = core_llm.llm_provider._client
+                class _FakeModels:
+                    def generate_content(self, *, model, contents, config):
+                        called_models.append(model)
+                        if model == "gemini-2.5-flash-lite":
+                            raise APIError(429, {"error": {"message": "429 RESOURCE_EXHAUSTED quota"}})
+                        return type("_Resp", (), {"text": "Fallback OK", "candidates": []})()
+                core_llm.llm_provider._client = type("_FakeClient", (), {"models": _FakeModels()})()
+                try:
+                    fb_res, fb_used = await core_llm.llm_provider.generate_content_with_fallback(
+                        contents=[],
+                        config=core_llm.types.GenerateContentConfig(max_output_tokens=32),
+                    )
+                    assert fb_res.text == "Fallback OK" and fb_used == "gemini-2.5-flash"
+                    assert called_models == ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
+                finally:
+                    core_llm.llm_provider._client = orig_client
+
+                from core.log_buffer import append_log
+                append_log("Simulated error check 403", level="ERROR", source="test")
+                r_logs = await client.get("/v1/dashboard/logs?level=errors&limit=50", headers=csrf_headers)
+                assert r_logs.status_code == 200 and any("Simulated error check 403" in l["message"] for l in r_logs.json()["logs"])
+                print("[PASS] 10. Multi-Model Gemini Fallback & Live Logs API Verified")
+
+                # 11. Safe Non-Destructive Updater (.env sync + Desktop module)
+                from scripts.update import sync_env_preserving_existing
+                import desktop_app
+                env_ex = os.path.join(tmp_dir, ".env.example")
+                env_cur = os.path.join(tmp_dir, ".env")
+                with open(env_ex, "w", encoding="utf-8") as f:
+                    f.write("BOT_NAME=MyPrivateBot\nGEMINI_API_KEY=\nNEW_FEATURE_FLAG=1\n")
+                with open(env_cur, "w", encoding="utf-8") as f:
+                    f.write("BOT_NAME=CustomUserBot\nGEMINI_API_KEY=real_secret_keep_me\n")
+                added = sync_env_preserving_existing(env_path=env_cur, example_path=env_ex)
+                assert added == ["NEW_FEATURE_FLAG"]
+                merged = open(env_cur, "r", encoding="utf-8").read()
+                assert "BOT_NAME=CustomUserBot" in merged and "GEMINI_API_KEY=real_secret_keep_me" in merged
+                assert desktop_app._classify_line("ClientError: 403 PERMISSION_DENIED") == "ERROR"
+                print("[PASS] 11. Safe .env Sync & Desktop Runner Helpers Verified")
+
             print("=====================================================================")
-            print("   ALL 9 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!               ")
+            print("   ALL 11 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path

@@ -1,3 +1,4 @@
+import json
 import re
 import base64
 import asyncio
@@ -11,7 +12,9 @@ from google.genai import types
 from google.genai.errors import APIError
 
 from core.config import (
-    BOT_NAME, OWNER_NAME, GEMINI_API_KEY, GEMINI_MODEL, LANG_EXT, MIN_CODE_LINES
+    BOT_NAME, OWNER_NAME, GEMINI_API_KEY, GEMINI_MODEL,
+    GEMINI_FALLBACK_MODELS, GEMINI_AUTO_FALLBACK, BUILTIN_GEMINI_MODELS,
+    LANG_EXT, MIN_CODE_LINES,
 )
 from core.security import sanitize
 
@@ -134,6 +137,11 @@ class LLMProvider:
     def __init__(self):
         self._client = None
         self.model_name = GEMINI_MODEL
+        self.fallback_models: List[str] = list(GEMINI_FALLBACK_MODELS)
+        self.auto_fallback: bool = GEMINI_AUTO_FALLBACK
+        self.last_used_model: str = GEMINI_MODEL
+        self.last_fallback_note: str = ""
+        self.last_error: str = ""
 
     @property
     def client(self):
@@ -148,6 +156,136 @@ class LLMProvider:
             )
         return self._client
 
+    def get_candidate_models(self, model_override: Optional[str] = None) -> List[str]:
+        primary = (model_override or self.model_name or GEMINI_MODEL).strip() or GEMINI_MODEL
+        candidates: List[str] = [primary]
+        if self.auto_fallback:
+            for m in self.fallback_models:
+                clean = (m or "").strip()
+                if clean and clean not in candidates:
+                    candidates.append(clean)
+        return candidates
+
+    @staticmethod
+    def is_fallback_retryable(err: Exception) -> bool:
+        msg = str(err or "").lower()
+        # Do not loop fallback models if the API key itself is invalid or malformed.
+        if "api_key_invalid" in msg or "api key not valid" in msg:
+            return False
+        retry_markers = (
+            "404", "not_found", "not found", "is not found for api version",
+            "429", "resource_exhausted", "quota", "rate limit",
+            "503", "unavailable", "overloaded", "500", "internal",
+            "403", "permission_denied", "free tier",
+        )
+        return isinstance(err, APIError) and any(k in msg for k in retry_markers)
+
+    async def sync_from_db(self) -> None:
+        import core.database as db
+        try:
+            saved_model = (await db.get_state("active_llm_model", "") or "").strip()
+            if saved_model:
+                self.model_name = saved_model
+            raw_fb = await db.get_state("llm_fallback_models", "")
+            if raw_fb:
+                try:
+                    parsed = json.loads(raw_fb)
+                    if isinstance(parsed, list):
+                        self.fallback_models = [str(m).strip() for m in parsed if str(m).strip()]
+                except Exception:
+                    self.fallback_models = [m.strip() for m in raw_fb.split(",") if m.strip()]
+            raw_auto = await db.get_state("llm_auto_fallback", "")
+            if raw_auto in ("0", "1"):
+                self.auto_fallback = raw_auto == "1"
+        except Exception as e:
+            print(f"[LLM CONFIG WARN] Failed loading model config from DB: {e}")
+
+    async def update_config(
+        self,
+        active_model: Optional[str] = None,
+        fallback_models: Optional[List[str]] = None,
+        auto_fallback: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        import core.database as db
+        if active_model is not None:
+            clean_m = active_model.strip()
+            if not clean_m or len(clean_m) > 80:
+                raise ValueError("Nama model tidak valid.")
+            self.model_name = clean_m
+            await db.set_state("active_llm_model", clean_m)
+        if fallback_models is not None:
+            cleaned_fb: List[str] = []
+            for m in fallback_models:
+                s = str(m or "").strip()
+                if s and s not in cleaned_fb and s != self.model_name:
+                    cleaned_fb.append(s)
+            self.fallback_models = cleaned_fb
+            await db.set_state("llm_fallback_models", json.dumps(cleaned_fb))
+        if auto_fallback is not None:
+            self.auto_fallback = bool(auto_fallback)
+            await db.set_state("llm_auto_fallback", "1" if self.auto_fallback else "0")
+        return self.get_status_dict()
+
+    def get_status_dict(self) -> Dict[str, Any]:
+        known_ids = {m["id"] for m in BUILTIN_GEMINI_MODELS}
+        models_catalog = list(BUILTIN_GEMINI_MODELS)
+        for extra in [self.model_name, *self.fallback_models]:
+            if extra and extra not in known_ids:
+                known_ids.add(extra)
+                models_catalog.append({
+                    "id": extra,
+                    "label": extra,
+                    "tier": "Custom",
+                    "description": "Model Gemini kustom.",
+                })
+        return {
+            "active_model": self.model_name,
+            "fallback_models": list(self.fallback_models),
+            "auto_fallback": self.auto_fallback,
+            "last_used_model": self.last_used_model,
+            "last_fallback_note": self.last_fallback_note,
+            "last_error": self.last_error,
+            "available_models": models_catalog,
+        }
+
+    async def generate_content_with_fallback(
+        self,
+        *,
+        contents: Any,
+        config: types.GenerateContentConfig,
+        model_override: Optional[str] = None,
+    ) -> Tuple[Any, str]:
+        candidates = self.get_candidate_models(model_override=model_override)
+        last_exc: Optional[Exception] = None
+        for idx, model_id in enumerate(candidates):
+            try:
+                response = await asyncio.to_thread(
+                    self.client.models.generate_content,
+                    model=model_id,
+                    contents=contents,
+                    config=config,
+                )
+                self.last_used_model = model_id
+                self.last_error = ""
+                if idx > 0:
+                    self.last_fallback_note = f"Fallback aktif: {candidates[0]} -> {model_id}"
+                    print(f"[LLM FALLBACK] {candidates[0]} gagal; beralih otomatis ke {model_id}")
+                else:
+                    self.last_fallback_note = ""
+                return response, model_id
+            except Exception as exc:
+                last_exc = exc
+                has_next = idx < len(candidates) - 1
+                if has_next and self.is_fallback_retryable(exc):
+                    print(f"[LLM FALLBACK WARN] Model '{model_id}' gagal ({type(exc).__name__}): {str(exc)[:180]}")
+                    continue
+                self.last_error = str(exc)[:300]
+                raise
+        if last_exc:
+            self.last_error = str(last_exc)[:300]
+            raise last_exc
+        raise RuntimeError("Tidak ada model Gemini yang tersedia.")
+
     async def generate(
         self,
         system_instruction: str,
@@ -158,7 +296,7 @@ class LLMProvider:
         image_attachments: Optional[List[Dict[str, str]]] = None
     ) -> Tuple[str, bool]:
         """
-        Calls Gemini API in a worker thread.
+        Calls Gemini API in a worker thread with automatic fallback across candidate models.
         Returns (reply_text, was_truncated).
         Raises APIError on upstream Gemini failures.
         """
@@ -178,9 +316,7 @@ class LLMProvider:
         current_parts.append(types.Part.from_text(text=user_prompt))
         contents.append(types.Content(role="user", parts=current_parts))
 
-        response = await asyncio.to_thread(
-            self.client.models.generate_content,
-            model=self.model_name,
+        response, _used_model = await self.generate_content_with_fallback(
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,

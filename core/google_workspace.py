@@ -338,10 +338,7 @@ async def run_isolated_email_reader(
     )
 
     try:
-        import asyncio
-        response = await asyncio.to_thread(
-            llm_provider.client.models.generate_content,
-            model=llm_provider.model_name,
+        response, _used_model = await llm_provider.generate_content_with_fallback(
             contents=[types.Content(role="user", parts=[types.Part.from_text(text=wrapped_data)])],
             config=types.GenerateContentConfig(
                 system_instruction=READER_SYSTEM_PROMPT,
@@ -349,7 +346,7 @@ async def run_isolated_email_reader(
                 temperature=0.1,
                 response_mime_type="application/json",
                 tools=None
-            )
+            ),
         )
         raw_json = (response.text or "{}").strip()
         parsed = json.loads(raw_json)

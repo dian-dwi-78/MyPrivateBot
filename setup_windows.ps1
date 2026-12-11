@@ -1,5 +1,6 @@
 # PowerShell Setup Script for MyPrivateBot on Windows 10/11
 $ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
 
 Write-Host "=== MyPrivateBot Windows Setup ===" -ForegroundColor Cyan
 
@@ -20,4 +21,7 @@ Write-Host "-> Installing dependencies from requirements.txt..."
 Write-Host "-> Running setup wizard..."
 & .\.venv\Scripts\python.exe scripts\setup.py
 
-Write-Host "`nSetup complete! Double-click start_windows.bat or run: .\.venv\Scripts\python.exe run.py" -ForegroundColor Green
+Write-Host "-> Creating Desktop shortcut..."
+& .\.venv\Scripts\python.exe scripts\create_shortcut.py
+
+Write-Host "`nSetup complete! Double-click the Desktop shortcut or start_windows.bat to run MyPrivateBot." -ForegroundColor Green

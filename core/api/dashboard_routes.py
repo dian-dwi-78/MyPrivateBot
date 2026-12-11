@@ -5,14 +5,19 @@ from fastapi import APIRouter, Request, Response, Depends, HTTPException
 from pydantic import BaseModel
 
 import core.database as db
-from core.config import BUILD, BOT_NAME, OWNER_NAME, PREFIX, GLOBAL_OWNER_ID, DASHBOARD_SESSION_TTL_SEC
+from core.config import (
+    BUILD, BOT_NAME, OWNER_NAME, PREFIX, GLOBAL_OWNER_ID,
+    DASHBOARD_SESSION_TTL_SEC, DASHBOARD_NETWORK_POLICY,
+)
 from core.security import (
     verify_dashboard_network_access, verify_totp_code,
     create_dashboard_session, destroy_dashboard_session, verify_dashboard_session
 )
-from core.llm import get_system_metrics
+from core.llm import get_system_metrics, llm_provider
+from core.log_buffer import get_logs, get_log_counts, clear_logs
 from core.scheduler import busy_state, is_sleeping, set_sleeping
 from core.api.routes import chat_endpoint, ChatRequest
+from core.mqtt_service import mqtt_manager
 
 dashboard_router = APIRouter(prefix="/v1/dashboard", tags=["dashboard"])
 
@@ -59,12 +64,22 @@ class PersonaUpdateRequest(BaseModel):
     idle_canned: List[str] = []
     fallback_reply: str = "Aku siap membantu."
 
+class LLMModelConfigRequest(BaseModel):
+    active_model: Optional[str] = None
+    fallback_models: Optional[List[str]] = None
+    auto_fallback: Optional[bool] = None
+
 @dashboard_router.get("/meta", dependencies=[Depends(verify_dashboard_network_access)])
 async def dashboard_public_meta():
+    st = llm_provider.get_status_dict()
     return {
         "bot_name": BOT_NAME,
         "owner_name": OWNER_NAME,
         "command_prefix": PREFIX,
+        "build": BUILD,
+        "active_model": st["active_model"],
+        "available_models": st["available_models"],
+        "auto_fallback": st["auto_fallback"],
     }
 
 # ==========================================
@@ -133,12 +148,23 @@ async def get_dashboard_overview():
     principals = await db.list_owner_principals(GLOBAL_OWNER_ID)
     reminders = await db.get_pending_reminders(GLOBAL_OWNER_ID)
     active_persona = await db.get_active_persona()
+    all_personas = await db.list_personas()
+    todos = await db.list_todos(include_done=True)
+    todos_done = sum(1 for t in todos if t.get("done"))
+    todos_pending = len(todos) - todos_done
+    schedules_v2 = await db.list_schedules_v2(include_all=False)
+    approvals_pending = await db.list_approvals(status="pending")
+    memories_active = await db.list_memories(GLOBAL_OWNER_ID)
+    candidates_pending = await db.list_memory_candidates(global_owner_id=GLOBAL_OWNER_ID, status="pending", limit=200)
+    mqtt_topics = await db.list_mqtt_topics(enabled_only=False)
+    google_tok = await db.get_integration_token("google")
     return {
         "build": BUILD,
         "bot_name": BOT_NAME,
         "owner_name": OWNER_NAME,
         "command_prefix": PREFIX,
         "global_owner_id": GLOBAL_OWNER_ID,
+        "network_policy": DASHBOARD_NETWORK_POLICY,
         "sleeping": await is_sleeping(),
         "kill_switch": await db.is_kill_switch_active(GLOBAL_OWNER_ID),
         "stranger_llm_enabled": (await db.get_state("stranger_llm_enabled", "0")) == "1",
@@ -148,12 +174,58 @@ async def get_dashboard_overview():
         "rolling_summary": await db.get_state("owner_rolling_summary", ""),
         "principals": principals,
         "reminders": reminders,
+        "llm": llm_provider.get_status_dict(),
+        "log_counts": get_log_counts(),
+        "personas_count": len(all_personas),
+        "todos_stats": {"total": len(todos), "pending": todos_pending, "done": todos_done},
+        "schedules_count": len(schedules_v2),
+        "pending_approvals_count": len(approvals_pending),
+        "memories_stats": {"active": len(memories_active), "candidates": len(candidates_pending)},
+        "mqtt_summary": {
+            "status": mqtt_manager.status,
+            "rx": mqtt_manager.rx_count,
+            "tx": mqtt_manager.tx_count,
+            "topics": len(mqtt_topics),
+        },
+        "google_connected": google_tok is not None,
         "active_persona": {
             "slug": active_persona.get("slug", "assistant"),
             "display_name": active_persona.get("display_name", BOT_NAME),
             "avatar_emoji": active_persona.get("avatar_emoji", ""),
         },
     }
+
+@dashboard_router.get("/models", dependencies=[Depends(verify_dashboard_session)])
+async def web_get_models():
+    return llm_provider.get_status_dict()
+
+@dashboard_router.post("/models", dependencies=[Depends(verify_dashboard_session)])
+async def web_update_models(req: LLMModelConfigRequest):
+    try:
+        updated = await llm_provider.update_config(
+            active_model=req.active_model,
+            fallback_models=req.fallback_models,
+            auto_fallback=req.auto_fallback,
+        )
+        await db.write_audit_log("web_dashboard", "llm_model_config_updated", updated["active_model"], {
+            "fallback_models": updated["fallback_models"],
+            "auto_fallback": updated["auto_fallback"],
+        })
+        return updated
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+@dashboard_router.get("/logs", dependencies=[Depends(verify_dashboard_session)])
+async def web_get_live_logs(level: str = "all", limit: int = 200, q: str = ""):
+    return {
+        "counts": get_log_counts(),
+        "logs": get_logs(level=level, limit=limit, q=q),
+    }
+
+@dashboard_router.post("/logs/clear", dependencies=[Depends(verify_dashboard_session)])
+async def web_clear_live_logs():
+    clear_logs()
+    return {"status": "cleared"}
 
 @dashboard_router.post("/control", dependencies=[Depends(verify_dashboard_session)])
 async def execute_dashboard_control(req: SystemActionRequest):

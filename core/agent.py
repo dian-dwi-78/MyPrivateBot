@@ -367,11 +367,9 @@ async def run_owner_agent_turn(
             tools=gemini_tools
         )
         try:
-            response = await asyncio.to_thread(
-                llm_provider.client.models.generate_content,
-                model=llm_provider.model_name,
+            response, _used_model = await llm_provider.generate_content_with_fallback(
                 contents=contents,
-                config=config
+                config=config,
             )
         except Exception as tool_err:
             print(f"[AGENT TOOL CALL WARN] Fallback to tool-less generation: {tool_err}")
@@ -381,11 +379,9 @@ async def run_owner_agent_turn(
                 max_output_tokens=max_output_tokens,
                 temperature=0.7
             )
-            response = await asyncio.to_thread(
-                llm_provider.client.models.generate_content,
-                model=llm_provider.model_name,
+            response, _used_model = await llm_provider.generate_content_with_fallback(
                 contents=contents,
-                config=config_fallback
+                config=config_fallback,
             )
 
         f_calls = getattr(response, "function_calls", None)
@@ -437,20 +433,43 @@ async def _iter_gemini_stream(
     stop_flag = threading.Event()
 
     def _worker():
-        try:
-            stream = llm_provider.client.models.generate_content_stream(
-                model=llm_provider.model_name,
-                contents=contents,
-                config=config,
-            )
-            for chunk in stream:
-                if stop_flag.is_set():
-                    break
-                loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
-        except Exception as exc:
-            loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
-        finally:
-            loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
+        candidates = llm_provider.get_candidate_models()
+        last_exc = None
+        for idx, model_id in enumerate(candidates):
+            emitted_any = False
+            try:
+                stream = llm_provider.client.models.generate_content_stream(
+                    model=model_id,
+                    contents=contents,
+                    config=config,
+                )
+                for chunk in stream:
+                    if stop_flag.is_set():
+                        break
+                    if not emitted_any:
+                        emitted_any = True
+                        llm_provider.last_used_model = model_id
+                        llm_provider.last_error = ""
+                        if idx > 0:
+                            llm_provider.last_fallback_note = f"Fallback aktif: {candidates[0]} -> {model_id}"
+                            print(f"[LLM STREAM FALLBACK] Beralih otomatis ke {model_id}")
+                        else:
+                            llm_provider.last_fallback_note = ""
+                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                has_next = idx < len(candidates) - 1
+                if not emitted_any and has_next and llm_provider.is_fallback_retryable(exc):
+                    print(f"[LLM STREAM WARN] Model '{model_id}' gagal ({type(exc).__name__}): {str(exc)[:180]}")
+                    continue
+                llm_provider.last_error = str(exc)[:300]
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+                break
+        if last_exc is not None and stop_flag.is_set():
+            pass
+        loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()

@@ -585,9 +585,7 @@ async def parse_schedule_input(
     now_wib = now_utc.astimezone(LOCAL_TZ)
     user_payload = f"Current Date: {now_wib.strftime('%Y-%m-%d (%A)')}, TZ: {BOT_TIMEZONE}\nCommand: {sanitize(raw_text, 250)}"
     try:
-        response = await asyncio.to_thread(
-            llm_provider.client.models.generate_content,
-            model=llm_provider.model_name,
+        response, _used_model = await llm_provider.generate_content_with_fallback(
             contents=[types.Content(role="user", parts=[types.Part.from_text(text=user_payload)])],
             config=types.GenerateContentConfig(
                 system_instruction=SCHEDULE_LLM_PROMPT,
@@ -595,7 +593,7 @@ async def parse_schedule_input(
                 temperature=0.0,
                 response_mime_type="application/json",
                 tools=None
-            )
+            ),
         )
         data = json.loads((response.text or "{}").strip())
         if not data.get("anchor_date"):

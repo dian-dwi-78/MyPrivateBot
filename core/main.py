@@ -7,8 +7,12 @@ from fastapi import FastAPI, Request, Depends
 from fastapi.responses import FileResponse
 
 from core.config import BASE_DIR, BOT_NAME, BUILD, CORE_HOST, CORE_PORT
+from core.log_buffer import install_log_capture
 from core.database import init_db
+from core.llm import llm_provider
 from core.memory_worker import start_memory_worker, stop_memory_worker
+
+install_log_capture()
 from core.scheduler import start_scheduler, stop_scheduler
 from core.mqtt_service import mqtt_manager
 from core.security import verify_dashboard_network_access
@@ -82,6 +86,7 @@ async def lifespan(app: FastAPI):
 
         print(f"\n=== {BOT_NAME.upper()} CORE (FastAPI + Web Control Plane + IoT) ONLINE | Build: {BUILD} ===")
         await init_db()
+        await llm_provider.sync_from_db()
 
         await start_scheduler()
         scheduler_started = True

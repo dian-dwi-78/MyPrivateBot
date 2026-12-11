@@ -333,6 +333,7 @@ async def execute_command(
             f"• `{PREFIX}busy [durasi] [pesan]` / `{PREFIX}unbusy` — Mode fokus/sibuk\n"
             f"• `{PREFIX}sleep` / `{PREFIX}wake` — Mode tidur / bangunkan bot\n"
             f"• `{PREFIX}persona [slug]` — Lihat atau ganti karakter/kepribadian aktif\n"
+            f"• `{PREFIX}model [nama|fallback on|off]` — Lihat atau ganti model Gemini & auto-fallback\n"
             f"• `{PREFIX}send <perangkat> <pesan>` — Kirim pesan/perintah MQTT ke perangkat publisher\n"
             f"• `{PREFIX}status` — Cek kondisi perangkat keras host server\n"
             f"• `{PREFIX}pair <kode>` — Hubungkan akun ke identitas Owner"
@@ -767,6 +768,57 @@ async def execute_command(
                 mode="COMMAND",
             )
         return ChatResponse(text=f"⚠️ **{topic_rec['name']}**: {msg}", mode="COMMAND")
+
+    # 16. !model [list|<model_id>|fallback on|off|<m1,m2>] (Multi-Model Gemini Switcher)
+    if command == "model":
+        st = llm_provider.get_status_dict()
+        if not args or args[0].lower() == "list":
+            lines = [
+                f"**Model Gemini Aktif:** `{st['active_model']}`",
+                f"**Auto-Fallback:** `{'AKTIF' if st['auto_fallback'] else 'NONAKTIF'}` -> `{' -> '.join(st['fallback_models']) or '(kosong)'}`",
+            ]
+            if st.get("last_used_model"):
+                lines.append(f"**Terakhir dipakai:** `{st['last_used_model']}`")
+            if st.get("last_fallback_note"):
+                lines.append(f"**Catatan fallback:** {st['last_fallback_note']}")
+            lines.append("\n**Pilihan Model Tersedia:**")
+            for m in st["available_models"]:
+                mark = " **[AKTIF]**" if m["id"] == st["active_model"] else ""
+                lines.append(f"• `{m['id']}` ({m['tier']}){mark}")
+            lines.append(f"\nGanti model: `{PREFIX}model <model_id>` atau `{PREFIX}model fallback on|off`")
+            return ChatResponse(text="\n".join(lines), mode="COMMAND")
+
+        sub = args[0].lower()
+        if sub == "fallback":
+            if len(args) < 2:
+                return ChatResponse(
+                    text=f"Status auto-fallback: **{'AKTIF' if st['auto_fallback'] else 'NONAKTIF'}** (`{', '.join(st['fallback_models'])}`)",
+                    mode="COMMAND",
+                )
+            val = args[1].strip().lower()
+            if val in ("on", "1", "true", "aktif"):
+                new_st = await llm_provider.update_config(auto_fallback=True)
+                await db.write_audit_log(f"cmd:{req.platform}", "llm_fallback_toggled", None, {"auto_fallback": True})
+                return ChatResponse(text=f"Auto-fallback model diaktifkan (`{', '.join(new_st['fallback_models'])}`).", mode="COMMAND")
+            if val in ("off", "0", "false", "nonaktif"):
+                await llm_provider.update_config(auto_fallback=False)
+                await db.write_audit_log(f"cmd:{req.platform}", "llm_fallback_toggled", None, {"auto_fallback": False})
+                return ChatResponse(text="Auto-fallback model dimatikan.", mode="COMMAND")
+            fb_list = [x.strip() for x in " ".join(args[1:]).split(",") if x.strip()]
+            new_st = await llm_provider.update_config(fallback_models=fb_list, auto_fallback=True)
+            await db.write_audit_log(f"cmd:{req.platform}", "llm_fallback_updated", None, {"fallback_models": new_st["fallback_models"]})
+            return ChatResponse(text=f"Rantai fallback diperbarui: `{' -> '.join(new_st['fallback_models'])}`", mode="COMMAND")
+
+        target_model = args[0].strip()
+        try:
+            new_st = await llm_provider.update_config(active_model=target_model)
+            await db.write_audit_log(f"cmd:{req.platform}", "llm_model_changed", target_model, {})
+            return ChatResponse(
+                text=f"Model aktif diubah ke **`{new_st['active_model']}`** (Auto-fallback: `{'AKTIF' if new_st['auto_fallback'] else 'NONAKTIF'}`).",
+                mode="COMMAND",
+            )
+        except ValueError as ve:
+            return ChatResponse(text=f"Gagal mengganti model: {ve}", mode="COMMAND")
 
     return ChatResponse(
         text=f"Perintah tidak dikenal: `{command}`. Ketik `{PREFIX}help` untuk daftar.",
