@@ -1,0 +1,28 @@
+# Environments & Secrets
+.env
+.env.*
+!.env.example
+client_secret*.json
+
+# Databases & Runtime State
+*.db
+*.db-shm
+*.db-wal
+*.db.*
+*.lock
+data/
+backups/
+
+# Virtual Environments & Caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+
+# Backups & Editor Config
+*.bak
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

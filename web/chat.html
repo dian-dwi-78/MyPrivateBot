@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyPrivateBot — Focus Chat</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#090b10" />
+  <style>
+    :root {
+      --bg: #090b10;
+      --panel: #11141d;
+      --panel-alt: #161b26;
+      --border: rgba(148, 163, 184, 0.16);
+      --accent: #e11d48;
+      --accent-hover: #be123c;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --ok: #34d399;
+      --danger: #f87171;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: "Inter", "Segoe UI", system-ui, sans-serif; }
+    .shell { display: flex; flex-direction: column; height: 100vh; max-width: 920px; margin: 0 auto; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 16px; background: rgba(17, 20, 29, 0.92); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 0.96rem; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(225, 29, 72, 0.7); }
+    .controls { display: flex; align-items: center; gap: 8px; }
+    select, input, textarea, button {
+      font-family: inherit; font-size: 0.88rem; color: var(--text); background: var(--panel-alt);
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; outline: none;
+    }
+    select:focus, input:focus, textarea:focus { border-color: rgba(225, 29, 72, 0.7); }
+    button { cursor: pointer; font-weight: 500; transition: 0.15s; }
+    button:hover { background: #1e2534; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .hidden { display: none !important; }
+
+    #login-box {
+      max-width: 380px; margin: auto; width: calc(100% - 32px); padding: 24px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    #login-box h2 { font-size: 1.05rem; margin-bottom: 6px; }
+    #login-box p { font-size: 0.82rem; color: var(--muted); margin-bottom: 14px; }
+    #login-box .field { margin-bottom: 12px; }
+    #login-box label { display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 5px; }
+    #login-box input { width: 100%; }
+
+    #chat-scroll { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .msg {
+      max-width: 85%; padding: 11px 14px; border-radius: 12px; line-height: 1.5;
+      font-size: 0.91rem; white-space: pre-wrap; word-break: break-word;
+    }
+    .msg.user { align-self: flex-end; background: rgba(225, 29, 72, 0.18); border: 1px solid rgba(225, 29, 72, 0.35); }
+    .msg.bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+    .msg-role { font-size: 0.72rem; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .code-wrap {
+      margin: 8px 0; background: #07090e; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    .code-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 10px; font-size: 0.74rem; color: var(--muted); background: #0f131d; border-bottom: 1px solid var(--border);
+    }
+    .code-wrap pre { padding: 10px; overflow-x: auto; font-family: "JetBrains Mono", Consolas, monospace; font-size: 0.82rem; line-height: 1.45; }
+    .approval-box {
+      margin-top: 8px; padding: 10px; border-radius: 8px; background: #161b26; border: 1px solid rgba(245, 158, 11, 0.45);
+      display: flex; flex-direction: column; gap: 8px; font-size: 0.83rem;
+    }
+
+    footer {
+      padding: 12px 16px; background: rgba(17, 20, 29, 0.95); border-top: 1px solid var(--border);
+      display: flex; gap: 8px; align-items: flex-end;
+    }
+    #msg-input { flex: 1; min-height: 42px; max-height: 150px; resize: none; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <span class="dot"></span>
+        <span id="hdr-title">MyPrivateBot</span>
+      </div>
+      <div class="controls">
+        <select id="sel-persona" class="hidden" title="Switch active persona"></select>
+        <a href="/" style="text-decoration: none;"><button type="button">Control Plane</button></a>
+      </div>
+    </header>
+
+    <div id="login-box" class="hidden">
+      <h2 id="login-title">MyPrivateBot Login</h2>
+      <p>Masuk dengan kredensial Owner atau kode TOTP 6-digit.</p>
+      <div class="field">
+        <label>Username</label>
+        <input type="text" id="in-user" value="admin" />
+      </div>
+      <div class="field">
+        <label>Password / TOTP</label>
+        <input type="password" id="in-pass" placeholder="Password atau 6-digit TOTP..." />
+      </div>
+      <button id="btn-login" class="primary" style="width: 100%;">Masuk</button>
+      <p id="login-err" style="color: var(--danger); margin-top: 10px; margin-bottom: 0;"></p>
+    </div>
+
+    <div id="chat-scroll" class="hidden"></div>
+
+    <footer id="composer" class="hidden">
+      <textarea id="msg-input" rows="1" placeholder="Tulis pesan atau perintah (Enter kirim, Shift+Enter baris baru)..."></textarea>
+      <button id="btn-send" class="primary">Kirim</button>
+    </footer>
+  </div>
+
+  <script>
+    let csrfToken = "";
+    let botName = "MyPrivateBot";
+    let activePersonaName = "Assistant";
+
+    async function api(path, method = "GET", body = null) {
+      const headers = { "Content-Type": "application/json" };
+      if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+      const opts = { method, headers, credentials: "same-origin" };
+      if (body) opts.body = JSON.stringify(body);
+      const res = await fetch("/v1/dashboard" + path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function appendFormattedMessage(role, content, approvals = []) {
+      const box = document.getElementById("chat-scroll");
+      const wrap = document.createElement("div");
+      wrap.className = "msg " + (role === "user" ? "user" : "bot");
+
+      const roleEl = document.createElement("div");
+      roleEl.className = "msg-role";
+      roleEl.textContent = role === "user" ? "You" : activePersonaName;
+      wrap.appendChild(roleEl);
+
+      const text = String(content || "");
+      const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+      let lastIdx = 0;
+      let match;
+      while ((match = fenceRe.exec(text)) !== null) {
+        if (match.index > lastIdx) {
+          const span = document.createElement("span");
+          span.textContent = text.slice(lastIdx, match.index);
+          wrap.appendChild(span);
+        }
+        const cw = document.createElement("div");
+        cw.className = "code-wrap";
+        const ch = document.createElement("div");
+        ch.className = "code-head";
+        const langSpan = document.createElement("span");
+        langSpan.textContent = match[1] || "code";
+        const copyBtn = document.createElement("button");
+        copyBtn.textContent = "Copy";
+        copyBtn.style.padding = "2px 8px";
+        copyBtn.style.fontSize = "0.72rem";
+        const codeText = match[2];
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(codeText);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
+        };
+        ch.appendChild(langSpan);
+        ch.appendChild(copyBtn);
+        const pre = document.createElement("pre");
+        pre.textContent = codeText;
+        cw.appendChild(ch);
+        cw.appendChild(pre);
+        wrap.appendChild(cw);
+        lastIdx = fenceRe.lastIndex;
+      }
+      if (lastIdx < text.length) {
+        const tail = document.createElement("span");
+        tail.textContent = text.slice(lastIdx);
+        wrap.appendChild(tail);
+      }
+
+      if (Array.isArray(approvals) && approvals.length > 0) {
+        approvals.forEach(ap => {
+          const apBox = document.createElement("div");
+          apBox.className = "approval-box";
+          const desc = document.createElement("div");
+          desc.textContent = `[Approval ${ap.risk_level || "R2"}] ${ap.code_summary || ap.tool_name}`;
+          apBox.appendChild(desc);
+
+          const row = document.createElement("div");
+          row.className = "controls";
+          const btnApprove = document.createElement("button");
+          btnApprove.className = "primary";
+          btnApprove.textContent = "Setujui";
+          const btnReject = document.createElement("button");
+          btnReject.textContent = "Tolak";
+
+          const decide = async (decision) => {
+            let totpCode = null;
+            if ((ap.risk_level || "").toUpperCase() === "R3" && decision === "approved") {
+              totpCode = prompt("Masukkan kode TOTP 6-digit untuk aksi R3:");
+              if (!totpCode) return;
+            }
+            btnApprove.disabled = true;
+            btnReject.disabled = true;
+            try {
+              const r = await api(`/approvals/${encodeURIComponent(ap.approval_id)}/decision`, "POST", {
+                decision,
+                payload_hash: ap.payload_hash,
+                totp_code: totpCode,
+              });
+              desc.textContent = r.message || `Status: ${decision}`;
+            } catch (e) {
+              desc.textContent = `Gagal: ${e.message}`;
+              btnApprove.disabled = false;
+              btnReject.disabled = false;
+            }
+          };
+          btnApprove.onclick = () => decide("approved");
+          btnReject.onclick = () => decide("rejected");
+          row.appendChild(btnApprove);
+          row.appendChild(btnReject);
+          apBox.appendChild(row);
+          wrap.appendChild(apBox);
+        });
+      }
+
+      box.appendChild(wrap);
+      box.scrollTop = box.scrollHeight;
+      return wrap;
+    }
+
+    async function loadChatContext() {
+      const [hist, per] = await Promise.all([api("/chat/history?limit=40"), api("/personas")]);
+      botName = hist.bot_name || botName;
+      activePersonaName = hist.active_persona?.display_name || botName;
+      document.title = `${botName} — Focus Chat`;
+      document.getElementById("hdr-title").textContent = `${botName} — ${activePersonaName}`;
+
+      const sel = document.getElementById("sel-persona");
+      sel.replaceChildren();
+      (per.personas || []).forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p.slug;
+        opt.textContent = p.display_name || p.slug;
+        if (p.slug === per.active_slug) opt.selected = true;
+        sel.appendChild(opt);
+      });
+
+      const box = document.getElementById("chat-scroll");
+      box.replaceChildren();
+      const msgs = hist.messages || [];
+      if (msgs.length === 0) {
+        appendFormattedMessage("assistant", `Halo! ${activePersonaName} siap membantu.`);
+      } else {
+        msgs.forEach(m => appendFormattedMessage(m.role === "user" ? "user" : "assistant", m.content));
+      }
+    }
+
+    async function setAuthenticated(ok) {
+      document.getElementById("login-box").classList.toggle("hidden", ok);
+      document.getElementById("chat-scroll").classList.toggle("hidden", !ok);
+      document.getElementById("composer").classList.toggle("hidden", !ok);
+      document.getElementById("sel-persona").classList.toggle("hidden", !ok);
+      if (ok) {
+        await loadChatContext();
+        document.getElementById("msg-input").focus();
+      }
+    }
+
+    async function sendChat() {
+      const input = document.getElementById("msg-input");
+      const btn = document.getElementById("btn-send");
+      const text = input.value.trim();
+      if (!text || btn.disabled) return;
+      input.value = "";
+      input.style.height = "42px";
+      appendFormattedMessage("user", text);
+      btn.disabled = true;
+      const pending = appendFormattedMessage("assistant", "Memproses...");
+      try {
+        const res = await api("/chat", "POST", { text });
+        pending.remove();
+        appendFormattedMessage("assistant", res.text || "(Kosong)", res.approval_requests || []);
+        if (res.mode === "COMMAND" && text.toLowerCase().includes("persona")) {
+          await loadChatContext();
+        }
+      } catch (e) {
+        pending.remove();
+        appendFormattedMessage("assistant", `Error: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        input.focus();
+      }
+    }
+
+    document.getElementById("sel-persona").addEventListener("change", async (ev) => {
+      const slug = ev.target.value;
+      if (!slug) return;
+      await api(`/personas/${encodeURIComponent(slug)}/activate`, "POST");
+      await loadChatContext();
+    });
+
+    document.getElementById("btn-send").onclick = sendChat;
+    const msgInput = document.getElementById("msg-input");
+    msgInput.addEventListener("input", () => {
+      msgInput.style.height = "42px";
+      msgInput.style.height = Math.min(msgInput.scrollHeight, 150) + "px";
+    });
+    msgInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendChat();
+      }
+    });
+
+    document.getElementById("btn-login").onclick = async () => {
+      const username = document.getElementById("in-user").value.trim();
+      const password = document.getElementById("in-pass").value.trim();
+      const errEl = document.getElementById("login-err");
+      errEl.textContent = "";
+      try {
+        const d = await api("/login", "POST", { username, password, totp_code: password });
+        csrfToken = d.csrf_token;
+        document.getElementById("in-pass").value = "";
+        await setAuthenticated(true);
+      } catch (e) {
+        errEl.textContent = e.message;
+      }
+    };
+
+    (async () => {
+      try {
+        const m = await fetch("/v1/dashboard/meta").then(r => r.ok ? r.json() : null);
+        if (m && m.bot_name) {
+          botName = m.bot_name;
+          document.title = `${botName} — Focus Chat`;
+          document.getElementById("hdr-title").textContent = botName;
+          document.getElementById("login-title").textContent = `${botName} Login`;
+        }
+      } catch {}
+      try {
+        const s = await api("/session");
+        csrfToken = s.csrf_token;
+        await setAuthenticated(true);
+      } catch {
+        await setAuthenticated(false);
+      }
+    })();
+  </script>
+</body>
+</html>

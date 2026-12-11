@@ -1,0 +1,2028 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyPrivateBot Control Plane</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#090b10" />
+  <style>
+    :root {
+      --bg: #090b10;
+      --panel: #11141d;
+      --panel-alt: #161b26;
+      --panel-hover: #1d2433;
+      --surface-inset: #0b0e15;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.26);
+      --accent: #e11d48;
+      --accent-hover: #be123c;
+      --accent-soft: rgba(225, 29, 72, 0.14);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --info: #38bdf8;
+      --radius: 10px;
+      --radius-sm: 6px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    header {
+      position: sticky; top: 0; z-index: 30;
+      background: rgba(17, 20, 29, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 13px 24px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { font-weight: 600; font-size: 1rem; letter-spacing: -0.01em; color: var(--text); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px rgba(225, 29, 72, 0.55); flex-shrink: 0; }
+    .badge {
+      font-size: 0.72rem; padding: 3px 9px; border-radius: 999px;
+      background: var(--panel-alt); color: var(--muted);
+      border: 1px solid var(--border);
+      font-weight: 600; display: inline-flex; align-items: center; gap: 5px; letter-spacing: 0.01em;
+    }
+    .badge.ok { background: rgba(16,185,129,0.12); color: #34d399; border-color: rgba(16,185,129,0.28); }
+    .badge.warn { background: rgba(245,158,11,0.12); color: #fbbf24; border-color: rgba(245,158,11,0.28); }
+    .badge.danger { background: rgba(239,68,68,0.14); color: #f87171; border-color: rgba(239,68,68,0.32); }
+    .badge.info { background: rgba(56,189,248,0.12); color: #7dd3fc; border-color: rgba(56,189,248,0.28); }
+    .container { max-width: 1260px; width: 100%; margin: 24px auto; padding: 0 22px; flex: 1; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 18px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18);
+    }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
+    .card-subtitle { color: var(--muted); font-size: 0.82rem; margin-top: 3px; }
+    h2 { font-size: 0.98rem; font-weight: 600; color: var(--text); letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+    h3 { font-size: 0.9rem; font-weight: 600; color: var(--text); margin-bottom: 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .stat-box { background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius); padding: 15px 16px; transition: border-color 0.15s; }
+    .stat-box:hover { border-color: var(--border-strong); }
+    .stat-label { font-size: 0.74rem; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; }
+    .stat-val { font-size: 1.32rem; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    nav {
+      display: flex; gap: 6px; margin-bottom: 22px; flex-wrap: nowrap; overflow-x: auto;
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 5px;
+    }
+    nav::-webkit-scrollbar { height: 4px; }
+    nav::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+    button {
+      background: var(--panel-alt); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 7px; cursor: pointer; font-weight: 600; font-size: 0.83rem;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
+    }
+    button:hover:not(:disabled) { background: var(--panel-hover); border-color: var(--border-strong); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.tab-btn { background: transparent; border-color: transparent; color: var(--muted); padding: 7px 13px; border-radius: 7px; font-weight: 500; }
+    button.tab-btn:hover { background: var(--panel-alt); color: var(--text); border-color: transparent; }
+    button.tab-btn.active-tab { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; box-shadow: 0 2px 10px rgba(225, 29, 72, 0.28); }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    button.ok-btn { background: rgba(16,185,129,0.16); color: #34d399; border-color: rgba(16,185,129,0.34); }
+    button.ok-btn:hover:not(:disabled) { background: var(--ok); color: #052e16; border-color: var(--ok); }
+    button.danger { background: rgba(239,68,68,0.12); color: #fca5a5; border-color: rgba(239,68,68,0.32); }
+    button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; border-color: var(--danger); }
+    button.icon-btn { padding: 5px 10px; font-size: 0.79rem; }
+    input, select, textarea {
+      background: var(--surface-inset); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 7px; width: 100%; font-size: 0.86rem; transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none; border-color: rgba(225, 29, 72, 0.6); box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+    }
+    label { font-size: 0.78rem; color: var(--muted); display: block; margin-bottom: 5px; font-weight: 600; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .hidden { display: none !important; }
+    #chat-box { height: 370px; overflow-y: auto; background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 78%; padding: 10px 14px; border-radius: 10px; font-size: 0.87rem; line-height: 1.5; white-space: pre-wrap; }
+    .msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+    .msg.model { align-self: flex-start; background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.73rem; text-transform: uppercase; letter-spacing: 0.04em; background: rgba(255,255,255,0.015); }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(4, 6, 12, 0.78); backdrop-filter: blur(5px); display: flex; justify-content: center; align-items: center; z-index: 50; padding: 16px; }
+    .modal { background: var(--panel); border: 1px solid var(--border-strong); border-radius: 14px; max-width: 640px; width: 100%; padding: 22px; max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55); }
+    .error { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.3); color: #fca5a5; font-size: 0.83rem; margin-bottom: 10px; }
+
+    .persona-card { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+    .persona-card.is-active { border-color: rgba(225, 29, 72, 0.65); background: linear-gradient(180deg, rgba(225, 29, 72, 0.06), var(--surface-inset)); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span id="hdr-bot-name">MyPrivateBot Control Plane</span>
+      <span id="hdr-build" class="badge">v1.0</span>
+      <span id="hdr-ks" class="badge ok">System Normal</span>
+      <span id="hdr-persona" class="badge info">Assistant</span>
+    </div>
+    <div class="row" style="gap: 8px;">
+      <a href="/chat" id="lnk-focus-chat" class="hidden" style="text-decoration: none;"><button type="button" class="icon-btn">Focus Chat</button></a>
+      <button id="btn-logout" class="hidden icon-btn">Logout</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- LOGIN PANEL -->
+    <div id="login-view" class="card" style="max-width: 420px; margin: 64px auto; padding: 26px;">
+      <h2 style="margin-bottom: 6px; font-size: 1.1rem;">Owner Portal Login</h2>
+      <p style="color: var(--muted); font-size: 0.84rem; margin-bottom: 18px;">
+        Akses terproteksi sesuai kebijakan jaringan server. Masuk menggunakan kredensial Owner.
+      </p>
+      <div style="margin-bottom: 12px;">
+        <label>Username</label>
+        <input type="text" id="login-user" placeholder="admin" value="admin" />
+      </div>
+      <div style="margin-bottom: 16px;">
+        <label>Password atau Kode TOTP 6-Digit</label>
+        <input type="password" id="login-pass" placeholder="Masukkan Password atau TOTP..." />
+      </div>
+      <button id="btn-login" class="primary" style="width: 100%;">Masuk ke Dashboard</button>
+      <p id="login-err" style="color: var(--danger); font-size: 0.83rem; margin-top: 10px;"></p>
+    </div>
+
+    <!-- MAIN DASHBOARD PANEL -->
+    <div id="app-view" class="hidden">
+      <nav>
+        <button class="tab-btn active-tab" data-tab="tab-overview">Status &amp; Kontrol</button>
+        <button class="tab-btn" data-tab="tab-mqtt">IoT &amp; MQTT</button>
+        <button class="tab-btn" data-tab="tab-approvals">Approvals &amp; Tools</button>
+        <button class="tab-btn" data-tab="tab-google">Google &amp; Todo</button>
+        <button class="tab-btn" data-tab="tab-schedules">Schedules</button>
+        <button class="tab-btn" data-tab="tab-chat">Web Chat</button>
+        <button class="tab-btn" data-tab="tab-memory">Memory</button>
+        <button class="tab-btn" data-tab="tab-personas">Personas</button>
+        <button class="tab-btn" data-tab="tab-audit">Audit Log</button>
+      </nav>
+
+      <!-- TAB 1: OVERVIEW & CONTROLS -->
+      <div id="tab-overview" class="tab-pane">
+        <div class="grid">
+          <div class="stat-box"><div class="stat-label">CPU Usage</div><div id="st-cpu" class="stat-val">-</div></div>
+          <div class="stat-box"><div class="stat-label">RAM Usage</div><div id="st-ram" class="stat-val">-</div></div>
+          <div class="stat-box"><div class="stat-label">Suhu Perangkat</div><div id="st-temp" class="stat-val">-</div></div>
+          <div class="stat-box"><div class="stat-label">Total Pesan Memori</div><div id="st-msgs" class="stat-val">-</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Kontrol Darurat &amp; Pairing Identitas</h2></div>
+          <div class="row" style="flex-wrap: wrap; gap: 10px;">
+            <button id="btn-ks-on" class="danger">Aktifkan Kill Switch</button>
+            <button id="btn-ks-off">Matikan Kill Switch (TOTP)</button>
+            <button id="btn-sleep-toggle">Toggle Mode Tidur</button>
+            <button id="btn-stranger-llm-toggle">Mode Stranger: Canned</button>
+            <button id="btn-pair-gen" class="primary">+ Buat Pairing Code (5 Menit)</button>
+          </div>
+          <p id="pair-output" class="mono" style="margin-top: 12px; color: var(--ok);"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Identitas Platform Tertaut (Principals)</h2></div>
+          <table>
+            <thead><tr><th>ID</th><th>Platform</th><th>External ID</th><th>Trust</th><th>Verified At</th><th>Aksi</th></tr></thead>
+            <tbody id="tbl-principals"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: IOT & MQTT CONFIGURATION -->
+      <div id="tab-mqtt" class="tab-pane hidden">
+        <div class="grid">
+          <div class="stat-box">
+            <div class="stat-label">Status Broker</div>
+            <div id="mqtt-st-badge" class="stat-val">-</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Alamat Broker Aktif</div>
+            <div id="mqtt-st-host" class="stat-val mono" style="font-size: 1.05rem;">-</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Topik Aktif (Sub / Total)</div>
+            <div id="mqtt-st-topics" class="stat-val">-</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Trafik Paket (RX / TX)</div>
+            <div id="mqtt-st-traffic" class="stat-val">-</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Konfigurasi Broker MQTT</h2>
+            <div class="row">
+              <button id="btn-mqtt-reconnect" title="Muat ulang koneksi ke broker">Reconnect</button>
+              <button id="btn-broker-edit" class="primary">Edit Broker</button>
+            </div>
+          </div>
+          <div class="grid" style="margin-bottom: 0;">
+            <div><span class="stat-label">Client ID</span> <div id="brk-client" class="mono">-</div></div>
+            <div><span class="stat-label">Username</span> <div id="brk-user" class="mono">-</div></div>
+            <div><span class="stat-label">Password (AES-GCM)</span> <div id="brk-pass" class="mono">-</div></div>
+            <div><span class="stat-label">Keepalive / TLS</span> <div id="brk-meta" class="mono">-</div></div>
+          </div>
+          <p id="mqtt-err-banner" class="mono" style="margin-top: 10px; color: var(--warn);"></p>
+
+          <div id="broker-edit-form" class="hidden" style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border);">
+            <div class="form-grid">
+              <div><label>Broker Host / IP</label><input type="text" id="in-brk-host" placeholder="127.0.0.1 atau broker.hivemq.com" /></div>
+              <div><label>Broker Port</label><input type="number" id="in-brk-port" value="1883" /></div>
+              <div><label>Username Broker</label><input type="text" id="in-brk-user" placeholder="pergudangan_esp" /></div>
+              <div><label>Password Baru (Kosongkan jika tetap)</label><input type="password" id="in-brk-pass" placeholder="••••••••" /></div>
+              <div><label>Client ID</label><input type="text" id="in-brk-cid" value="myprivatebot_core" /></div>
+              <div><label>Keepalive (Detik)</label><input type="number" id="in-brk-ka" value="60" /></div>
+              <div>
+                <label>Status Layanan MQTT</label>
+                <select id="in-brk-enabled">
+                  <option value="true">Aktif (Enabled)</option>
+                  <option value="false">Nonaktif (Disabled)</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" style="justify-content: flex-end;">
+              <button id="btn-broker-cancel">Batal</button>
+              <button id="btn-broker-save" class="primary">Simpan &amp; Reconnect</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar Topik MQTT &amp; Aturan Perangkat IoT</h2>
+            <button id="btn-topic-add" class="primary">+ Tambah Topik</button>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Nama Perangkat</th>
+                <th>Topic Path</th>
+                <th>Tipe &amp; QoS</th>
+                <th>Risk</th>
+                <th>Nilai Terakhir / Allowlist</th>
+                <th>Status</th>
+                <th style="text-align: right;">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbl-mqtt-topics"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Telemetry Stream &amp; Command Log (25 Paket Terakhir)</h2>
+            <button id="btn-mqtt-refresh">Refresh</button>
+          </div>
+          <table>
+            <thead><tr><th>Waktu (UTC)</th><th>Perangkat</th><th>Topic Path</th><th>Payload Tersanitasi</th></tr></thead>
+            <tbody id="tbl-mqtt-telemetry"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: APPROVALS & TOOLS REGISTRY -->
+      <div id="tab-approvals" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header"><h2>Antrean Persetujuan Aksi (Pending R2/R3)</h2></div>
+          <table>
+            <thead><tr><th>ID Approval</th><th>Tool</th><th>Level</th><th>Ringkasan Aksi</th><th>Payload Hash</th><th>Keputusan</th></tr></thead>
+            <tbody id="tbl-approvals"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Declarative Tool Registry (R0–R3)</h2></div>
+          <table>
+            <thead><tr><th>Nama Tool</th><th>Risk Level</th><th>Deskripsi</th><th>Status</th><th>Kontrol</th></tr></thead>
+            <tbody id="tbl-tools"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB GOOGLE WORKSPACE & TODO TRACKER -->
+      <div id="tab-google" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Integrasi Google Workspace (Gmail &amp; Calendar OAuth 2.0 + PKCE)</h2>
+            <span id="gg-status-badge" class="badge">Belum Terhubung</span>
+          </div>
+          <div class="form-grid">
+            <div><label>Google OAuth Client ID</label><input type="text" id="in-gg-cid" placeholder="xxx.apps.googleusercontent.com" /></div>
+            <div><label>Google OAuth Client Secret (AES-GCM)</label><input type="password" id="in-gg-sec" placeholder="GOCSPX-..." /></div>
+            <div><label>Authorized Redirect URI</label><input type="text" id="in-gg-uri" value="http://localhost:8000/v1/dashboard/integrations/google/callback" /></div>
+          </div>
+          <div class="row" style="flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+            <button id="btn-gg-save" class="primary">1. Simpan Client ID &amp; Secret</button>
+            <button id="btn-gg-auth">2. Buka Login Google</button>
+            <button id="btn-gg-revoke" class="danger">Putuskan Akun Google</button>
+          </div>
+          <div style="border-top: 1px solid var(--border); padding-top: 12px;">
+            <label>3. Jika membuka Dashboard dari perangkat lain (LAN/VPN): Salin URL redirect localhost dari browser lalu tempel di bawah ini:</label>
+            <div class="row" style="margin-top: 6px;">
+              <input type="text" id="in-gg-code" placeholder="http://localhost:8000/...?state=...&code=..." />
+              <button id="btn-gg-exchange" class="primary">Verifikasi OAuth</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Todo &amp; Project Backlog</h2></div>
+          <div class="row" style="margin-bottom: 16px; flex-wrap: wrap;">
+            <select id="in-todo-prio" style="max-width: 140px;">
+              <option value="HIGH">HIGH</option>
+              <option value="MEDIUM" selected>MEDIUM</option>
+              <option value="LOW">LOW</option>
+            </select>
+            <input type="text" id="in-todo-proj" placeholder="Proyek (mis. IoT / Karir)" style="max-width: 200px;" value="General" />
+            <input type="text" id="in-todo-title" placeholder="Tulis target atau tugas baru..." style="flex: 1; min-width: 200px;" />
+            <button id="btn-todo-add" class="primary">+ Tambah</button>
+          </div>
+          <table>
+            <thead><tr><th>ID</th><th>Prioritas</th><th>Proyek</th><th>Tugas</th><th>Status</th><th style="text-align:right;">Aksi</th></tr></thead>
+            <tbody id="tbl-todos"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 4: WEB CHAT -->
+      <div id="tab-chat" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header"><h2>Percakapan Langsung (Memori &amp; Tools Aktif)</h2></div>
+          <div id="chat-box"></div>
+          <div class="row">
+            <input type="text" id="chat-input" placeholder="Tulis pesan atau perintah..." />
+            <button id="btn-chat-send" class="primary">Kirim</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: MEMORY VIEWER & EDITOR -->
+      <div id="tab-memory" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Pending Memory Candidates</h2>
+              <p class="card-subtitle">Kandidat hasil ekstraksi yang menunggu verifikasi owner sebelum menjadi memori permanen.</p>
+            </div>
+            <button class="icon-btn" onclick="loadMemoryCandidates()">Refresh</button>
+          </div>
+          <div id="memory-candidate-error" class="error hidden"></div>
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th><th>Tipe</th><th>Konten</th>
+                <th>Sumber Pesan</th><th>Dibuat</th><th style="text-align: right;">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbl-memory-candidates"></tbody>
+          </table>
+          <p id="memory-candidate-empty" class="hidden" style="color: var(--muted); font-size: 0.84rem; margin-top: 10px;">
+            Tidak ada kandidat yang menunggu persetujuan.
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Memory Candidate History</h2>
+            <div class="row">
+              <select id="memory-candidate-history-filter" style="max-width: 160px;">
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              <button class="icon-btn" onclick="loadMemoryCandidateHistory()">Refresh</button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th><th>Tipe</th><th>Konten</th>
+                <th>Status</th><th>Memory ID</th><th>Diputuskan</th>
+              </tr>
+            </thead>
+            <tbody id="tbl-memory-candidate-history"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Tambah Fakta Owner (Provenance: owner_verified)</h2></div>
+          <div class="row" style="flex-wrap: wrap;">
+            <select id="mem-kind" style="max-width: 180px;">
+              <option value="semantic">Semantic (Fakta)</option>
+              <option value="procedural">Procedural (Aturan)</option>
+              <option value="episodic">Episodic (Momen)</option>
+            </select>
+            <input type="text" id="mem-content" placeholder="Contoh: Broker MQTT memakai Mosquitto lokal di port 1883..." style="flex: 1; min-width: 240px;" />
+            <button id="btn-mem-add" class="primary">Simpan</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Daftar Memori Semantik &amp; Prosedural</h2></div>
+          <table>
+            <thead><tr><th>ID</th><th>Tipe</th><th>Konten Fakta</th><th>Provenance</th><th style="text-align: right;">Aksi</th></tr></thead>
+            <tbody id="tbl-memories"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 6: AUDIT LOG -->
+      <div id="tab-audit" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header"><h2>Tamper-Evident Audit Log (Hash Chain)</h2></div>
+          <table>
+            <thead><tr><th>#</th><th>Waktu (UTC)</th><th>Aktor</th><th>Event</th><th>Hash Rantai</th><th>Detail</th></tr></thead>
+            <tbody id="tbl-audit"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 8: MULTI-PERSONA & CHARACTER EDITOR -->
+      <div id="tab-personas" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Manajemen Karakter &amp; Kepribadian (Multi-Persona)</h2>
+              <p class="card-subtitle">
+                Memori fakta &amp; tools tetap terhubung di semua karakter; riwayat percakapan dipisah per karakter.
+                Ganti cepat dari chat via <code class="mono" id="persona-cmd-hint">!persona &lt;slug&gt;</code>.
+              </p>
+            </div>
+            <div class="row" style="gap: 8px; flex-wrap: wrap;">
+              <button id="btn-persona-import" class="icon-btn">Import JSON</button>
+              <input type="file" id="in-persona-import-file" accept=".json,application/json" class="hidden" />
+              <button id="btn-persona-new" class="primary">+ Buat Karakter Baru</button>
+            </div>
+          </div>
+          <div id="personas-status" style="font-size: 0.82rem; color: var(--muted); margin-bottom: 14px;"></div>
+          <div id="personas-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px;"></div>
+        </div>
+      </div>
+
+      <!-- TAB 9: SCHEDULES & REMINDERS -->
+      <div id="tab-schedules" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Buat Jadwal &amp; Pengingat Baru (Natural Language)</h2>
+              <p class="card-subtitle">Pratinjau aturan dan 3 kemunculan berikutnya sebelum disimpan ke scheduler.</p>
+            </div>
+          </div>
+          <div class="row" style="flex-wrap: wrap;">
+            <input type="text" id="sched-input" placeholder="Contoh: setiap hari 07:30 minum vitamin, besok 09:00 rapat, atau 30m cek server" style="flex: 1; min-width: 260px;" />
+            <button id="btn-sched-parse" class="primary">Pratinjau Jadwal</button>
+          </div>
+          <p id="sched-parse-err" style="color: var(--danger); font-size: 0.83rem; margin-top: 8px;"></p>
+          <div id="sched-preview-box" class="fin-panel hidden" style="margin-top: 12px;">
+            <div id="sched-preview-summary" style="font-weight: 600; margin-bottom: 6px;"></div>
+            <div id="sched-preview-occ" class="mono" style="color: var(--muted); font-size: 0.8rem; margin-bottom: 10px;"></div>
+            <div class="row" style="justify-content: flex-end;">
+              <button id="btn-sched-cancel-preview">Batal</button>
+              <button id="btn-sched-confirm" class="ok-btn">Simpan Jadwal</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Ringkasan Agenda</h2>
+            <div class="row">
+              <select id="sched-agenda-range" style="width: auto;">
+                <option value="hari ini">Hari Ini</option>
+                <option value="besok">Besok</option>
+                <option value="minggu ini">7 Hari ke Depan</option>
+              </select>
+              <button id="btn-sched-agenda" class="icon-btn">Muat Agenda</button>
+            </div>
+          </div>
+          <pre id="sched-agenda-box" class="mono" style="white-space: pre-wrap; background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; color: var(--text);">Pilih rentang waktu lalu klik Muat Agenda.</pre>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar Jadwal &amp; Pengingat</h2>
+            <div class="row">
+              <select id="sched-status-filter" style="width: auto;">
+                <option value="active">Aktif</option>
+                <option value="paused">Dijeda (Paused)</option>
+                <option value="completed">Selesai</option>
+                <option value="all">Semua</option>
+              </select>
+              <button id="btn-sched-refresh" class="icon-btn">Refresh</button>
+            </div>
+          </div>
+          <div style="overflow-x: auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Tipe</th>
+                  <th>Pesan / Judul</th>
+                  <th>Berikutnya (UTC)</th>
+                  <th>Platform</th>
+                  <th>Status</th>
+                  <th style="text-align: right;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-schedules"></tbody>
+            </table>
+          </div>
+          <div id="sched-detail-box" class="fin-panel hidden" style="margin-top: 14px;">
+            <div class="card-header" style="margin-bottom: 8px;">
+              <h3 id="sched-detail-title" style="margin: 0;">Detail Jadwal</h3>
+              <button id="btn-sched-detail-close" class="icon-btn">Tutup</button>
+            </div>
+            <pre id="sched-detail-body" class="mono" style="white-space: pre-wrap; color: var(--muted);"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL TAMBAH / EDIT TOPIK MQTT -->
+  <div id="topic-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="card-header">
+        <h2 id="modal-topic-title">Tambah Topik MQTT Baru</h2>
+        <button id="btn-modal-close" class="icon-btn">Tutup</button>
+      </div>
+      <input type="hidden" id="in-top-id" />
+      <div class="form-grid">
+        <div>
+          <label>Nama Perangkat / Label</label>
+          <input type="text" id="in-top-name" placeholder="Contoh: Sensor NH3 Gudang 1B" />
+        </div>
+        <div>
+          <label>MQTT Topic Path</label>
+          <input type="text" id="in-top-path" placeholder="Contoh: home/esp32/sensor/state" />
+        </div>
+        <div>
+          <label>Peran Topik (Direction)</label>
+          <select id="in-top-dir">
+            <option value="subscribe_sensor">Subscribe Sensor (Telemetri Masuk)</option>
+            <option value="publish_actuator">Publish Actuator (Perintah Keluar)</option>
+          </select>
+        </div>
+        <div>
+          <label>Risk Level (Kebijakan Keamanan)</label>
+          <select id="in-top-risk">
+            <option value="R0">R0 — Sensor Baca Otomatis</option>
+            <option value="R1">R1 — Sensor Sensitif (Auto + Audit)</option>
+            <option value="R2">R2 — Aktuator (Wajib Approval Owner)</option>
+            <option value="R3">R3 — Aktuator Kritis (Approval + TOTP)</option>
+          </select>
+        </div>
+        <div>
+          <label>QoS Level</label>
+          <select id="in-top-qos">
+            <option value="0">QoS 0 (At most once)</option>
+            <option value="1" selected>QoS 1 (At least once)</option>
+            <option value="2">QoS 2 (Exactly once)</option>
+          </select>
+        </div>
+        <div>
+          <label>Satuan Unit (Opsional)</label>
+          <input type="text" id="in-top-unit" placeholder="Contoh: ppm, °C, %RH" />
+        </div>
+        <div>
+          <label>Allowlist Command (Khusus Aktuator, pisah koma)</label>
+          <input type="text" id="in-top-allow" placeholder="Contoh: ON,OFF,RESET" />
+        </div>
+        <div>
+          <label>Status Topik</label>
+          <select id="in-top-enabled">
+            <option value="true">Aktif (Enabled)</option>
+            <option value="false">Nonaktif (Disabled)</option>
+          </select>
+        </div>
+        <div>
+          <label>Batas Nilai Minimum (Opsional)</label>
+          <input type="number" step="any" id="in-top-min" placeholder="Kosongkan jika non-numerik" />
+        </div>
+        <div>
+          <label>Batas Nilai Maksimum (Opsional)</label>
+          <input type="number" step="any" id="in-top-max" placeholder="Kosongkan jika non-numerik" />
+        </div>
+        <div>
+          <label>Fail-Safe Auto Revert Timeout (Detik, 0=Mati)</label>
+          <input type="number" id="in-top-fstime" value="0" />
+        </div>
+        <div>
+          <label>Fail-Safe Payload Aman</label>
+          <input type="text" id="in-top-fspayload" value="OFF" />
+        </div>
+      </div>
+      <div class="row" style="justify-content: flex-end; margin-top: 10px;">
+        <button id="btn-modal-cancel">Batal</button>
+        <button id="btn-modal-save" class="primary">Simpan Topik</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL BUAT / EDIT KARAKTER PERSONA -->
+  <div id="persona-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 780px;">
+      <div class="card-header">
+        <h2 id="modal-persona-title">Buat Karakter Baru</h2>
+        <button id="btn-per-close" class="icon-btn">Tutup</button>
+      </div>
+      <input type="hidden" id="in-per-mode" value="create" />
+      <div class="form-grid">
+        <div>
+          <label>Slug ID (huruf kecil, angka, - / _)</label>
+          <input type="text" id="in-per-slug" placeholder="mis. mentor, assistant, reviewer" />
+        </div>
+        <div>
+          <label>Nama Tampil</label>
+          <input type="text" id="in-per-name" placeholder="mis. Technical Mentor" />
+        </div>
+        <div>
+          <label>Penanda Singkat / Simbol (Opsional)</label>
+          <input type="text" id="in-per-emoji" placeholder="mis. ARL" value="" />
+        </div>
+        <div>
+          <label>Balasan Cadangan (Fallback)</label>
+          <input type="text" id="in-per-fallback" placeholder="Aku di sini." />
+        </div>
+      </div>
+      <div style="margin-bottom: 12px;">
+        <label>Deskripsi Singkat</label>
+        <input type="text" id="in-per-desc" placeholder="Deskripsi ringkas sifat karakter..." />
+      </div>
+      <div style="margin-bottom: 12px;">
+        <div class="row" style="justify-content: space-between; margin-bottom: 4px;">
+          <label style="margin: 0;">Owner Persona Prompt (Instruksi Kepribadian, Gaya Bahasa &amp; Aturan)</label>
+          <span id="per-prompt-stats" class="mono" style="color: var(--muted); font-size: 0.76rem;">0 karakter (~0 token)</span>
+        </div>
+        <textarea id="in-per-prompt" rows="10" placeholder="Tulis kepribadian, panggilan, bahasa, contoh dialog, dll..."></textarea>
+      </div>
+      <div class="form-grid">
+        <div>
+          <label>Respon Acak untuk Stranger (1 baris = 1 kalimat — dipakai saat Mode Stranger = Canned)</label>
+          <textarea id="in-per-stranger" rows="3" placeholder="Kosongkan untuk memakai bawaan"></textarea>
+        </div>
+        <div>
+          <label>Respon Mode Sibuk (1 baris = 1 kalimat, dukung {reason})</label>
+          <textarea id="in-per-busy" rows="3" placeholder="Aku sedang sibuk ({reason})."></textarea>
+        </div>
+        <div>
+          <label>Gaya Pengingat / Reminder (1 baris = 1 kalimat, dukung {msg})</label>
+          <textarea id="in-per-reminder" rows="3" placeholder="Waktunya {msg}."></textarea>
+        </div>
+        <div>
+          <label>Pesan Idle Check-in (1 baris = 1 kalimat, dukung {hours}; kosong = nonaktif)</label>
+          <textarea id="in-per-idle" rows="3" placeholder="Kosongkan jika tidak ingin sapaan otomatis saat idle"></textarea>
+        </div>
+      </div>
+
+      <p id="per-modal-err" style="color: var(--danger); font-size: 0.83rem; margin-bottom: 8px;"></p>
+      <div class="row" style="justify-content: flex-end;">
+        <button id="btn-per-cancel">Batal</button>
+        <button id="btn-per-save" class="primary">Simpan Karakter</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let csrfToken = "";
+    let currentSleepState = false;
+    let currentStrangerLlmState = false;
+    let cachedMqttConfig = {};
+
+    async function api(path, method = "GET", body = null) {
+      const headers = { "Content-Type": "application/json" };
+      if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+      const opts = { method, headers, credentials: "same-origin" };
+      if (body) opts.body = JSON.stringify(body);
+      const res = await fetch("/v1/dashboard" + path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Permintaan gagal");
+      return data;
+    }
+
+    let botCmdPrefix = "!";
+    let botBrandName = "MyPrivateBot";
+
+    async function loadPublicMeta() {
+      try {
+        const res = await fetch("/v1/dashboard/meta");
+        if (!res.ok) return;
+        const m = await res.json();
+        if (m.bot_name) {
+          botBrandName = m.bot_name;
+          document.title = `${m.bot_name} Control Plane`;
+          const hdrName = document.getElementById("hdr-bot-name");
+          if (hdrName) hdrName.textContent = `${m.bot_name} Control Plane`;
+        }
+        if (m.command_prefix) {
+          botCmdPrefix = m.command_prefix;
+          const hint = document.getElementById("persona-cmd-hint");
+          if (hint) hint.textContent = `${botCmdPrefix}persona <slug>`;
+        }
+      } catch {}
+    }
+
+    function showApp(authenticated) {
+      document.getElementById("login-view").classList.toggle("hidden", authenticated);
+      document.getElementById("app-view").classList.toggle("hidden", !authenticated);
+      document.getElementById("btn-logout").classList.toggle("hidden", !authenticated);
+      document.getElementById("lnk-focus-chat").classList.toggle("hidden", !authenticated);
+      if (authenticated) loadOverview();
+    }
+
+    async function checkInitialSession() {
+      await loadPublicMeta();
+      try {
+        const data = await api("/session");
+        csrfToken = data.csrf_token;
+        showApp(true);
+      } catch {
+        showApp(false);
+      }
+    }
+
+    document.getElementById("btn-login").addEventListener("click", async () => {
+      const username = document.getElementById("login-user").value.trim();
+      const password = document.getElementById("login-pass").value.trim();
+      const errEl = document.getElementById("login-err");
+      errEl.textContent = "";
+      try {
+        const data = await api("/login", "POST", { username, password, totp_code: password });
+        csrfToken = data.csrf_token;
+        document.getElementById("login-pass").value = "";
+        showApp(true);
+      } catch (e) {
+        errEl.textContent = e.message;
+      }
+    });
+
+    document.getElementById("btn-logout").addEventListener("click", async () => {
+      await api("/logout", "POST");
+      csrfToken = "";
+      showApp(false);
+    });
+
+    // Tab Navigation
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active-tab"));
+        document.querySelectorAll(".tab-pane").forEach(p => p.classList.add("hidden"));
+        btn.classList.add("active-tab");
+        const target = btn.getAttribute("data-tab");
+        document.getElementById(target).classList.remove("hidden");
+        if (target === "tab-overview") loadOverview();
+        if (target === "tab-mqtt") loadMqttPage();
+        if (target === "tab-approvals") loadApprovalsAndTools();
+        if (target === "tab-google") loadGoogleAndTodos();
+        if (target === "tab-memory") {
+          Promise.allSettled([
+            loadMemories(),
+            loadMemoryCandidates(),
+            loadMemoryCandidateHistory()
+          ]);
+        }
+        if (target === "tab-personas") loadPersonas();
+        if (target === "tab-schedules") loadSchedulesPage();
+        if (target === "tab-audit") loadAudit();
+      });
+    });
+
+    // ================= TAB 1: OVERVIEW =================
+    async function loadOverview() {
+      const d = await api("/overview");
+      document.getElementById("hdr-build").textContent = d.build;
+      const ksBadge = document.getElementById("hdr-ks");
+      if (d.kill_switch) {
+        ksBadge.textContent = "KILL SWITCH AKTIF";
+        ksBadge.className = "badge danger";
+      } else {
+        ksBadge.textContent = d.sleeping ? "Mode Tidur" : "System Normal";
+        ksBadge.className = "badge ok";
+      }
+      if (d.bot_name) {
+        botBrandName = d.bot_name;
+        document.title = `${d.bot_name} Control Plane`;
+        const hdrName = document.getElementById("hdr-bot-name");
+        if (hdrName) hdrName.textContent = `${d.bot_name} Control Plane`;
+      }
+      if (d.command_prefix) botCmdPrefix = d.command_prefix;
+      if (d.active_persona) {
+        const hp = document.getElementById("hdr-persona");
+        hp.textContent = `Persona: ${d.active_persona.display_name || botBrandName}`;
+        const ci = document.getElementById("chat-input");
+        if (ci) ci.placeholder = `Tulis pesan atau perintah untuk ${d.active_persona.display_name || botBrandName}...`;
+      }
+      currentSleepState = d.sleeping;
+      currentStrangerLlmState = !!d.stranger_llm_enabled;
+      const strBtn = document.getElementById("btn-stranger-llm-toggle");
+      if (strBtn) {
+        strBtn.textContent = currentStrangerLlmState
+          ? "Mode Stranger: LLM Aktif (Klik -> Canned)"
+          : "Mode Stranger: Canned (Klik -> LLM)";
+        strBtn.className = currentStrangerLlmState ? "primary" : "";
+      }
+      document.getElementById("st-cpu").textContent = d.hardware.cpu_percent + "%";
+      document.getElementById("st-ram").textContent = d.hardware.ram_percent + "%";
+      document.getElementById("st-temp").textContent = d.hardware.temp_celsius ? (d.hardware.temp_celsius + "°C") : "N/A";
+      document.getElementById("st-msgs").textContent = d.total_messages;
+
+      const tbody = document.getElementById("tbl-principals");
+      tbody.replaceChildren();
+      d.principals.forEach(p => {
+        const tr = document.createElement("tr");
+        [p.principal_id, p.platform, p.external_id, p.trust_level, p.verified_at || "-"].forEach(val => {
+          const td = document.createElement("td");
+          td.textContent = String(val);
+          tr.appendChild(td);
+        });
+        const tdAct = document.createElement("td");
+        if (!p.revoked_at && p.platform !== "web") {
+          const btnRev = document.createElement("button");
+          btnRev.className = "danger icon-btn";
+          btnRev.textContent = "Cabut";
+          btnRev.onclick = async () => {
+            await api("/principals/" + p.principal_id, "DELETE");
+            loadOverview();
+          };
+          tdAct.appendChild(btnRev);
+        } else {
+          tdAct.textContent = p.revoked_at ? "Revoked" : "Active";
+        }
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById("btn-ks-on").onclick = async () => {
+      await api("/control", "POST", { action: "kill_switch_on" });
+      loadOverview();
+    };
+    document.getElementById("btn-ks-off").onclick = async () => {
+      const code = prompt("Masukkan kode TOTP 6 digit untuk mematikan Kill Switch:");
+      if (!code) return;
+      try {
+        await api("/control", "POST", { action: "kill_switch_off", totp_code: code });
+        loadOverview();
+      } catch (e) { alert(e.message); }
+    };
+    document.getElementById("btn-sleep-toggle").onclick = async () => {
+      await api("/control", "POST", { action: currentSleepState ? "sleep_off" : "sleep_on" });
+      loadOverview();
+    };
+    document.getElementById("btn-stranger-llm-toggle").onclick = async () => {
+      await api("/control", "POST", { action: currentStrangerLlmState ? "stranger_llm_off" : "stranger_llm_on" });
+      loadOverview();
+    };
+    document.getElementById("btn-pair-gen").onclick = async () => {
+      const r = await api("/pairing-codes", "POST");
+      document.getElementById("pair-output").textContent =
+        "Kode Pairing: " + r.code + " (Berlaku s/d " + r.expires_at + " UTC) -> Ketik: " + botCmdPrefix + "claim " + r.code;
+    };
+
+    // ================= TAB 2: IOT & MQTT MANAGEMENT =================
+    async function loadMqttPage() {
+      const d = await api("/mqtt");
+      const cfg = d.config || {};
+      const rt = d.runtime || {};
+      cachedMqttConfig = cfg;
+
+      // 1. Render Top Status Cards
+      const stEl = document.getElementById("mqtt-st-badge");
+      stEl.textContent = (rt.status || "disconnected").toUpperCase();
+      stEl.style.color = rt.status === "connected" ? "var(--ok)" : (rt.status === "disabled" ? "var(--muted)" : "var(--warn)");
+
+      document.getElementById("mqtt-st-host").textContent = `${cfg.broker_host || "127.0.0.1"}:${cfg.broker_port || 1883}`;
+      const totalTopics = (d.topics || []).length;
+      const activeSub = (d.topics || []).filter(t => t.enabled && t.direction === "subscribe_sensor").length;
+      document.getElementById("mqtt-st-topics").textContent = `${activeSub} Sub / ${totalTopics} Total`;
+      document.getElementById("mqtt-st-traffic").textContent = `${rt.rx_count || 0} RX  |  ${rt.tx_count || 0} TX`;
+
+      // 2. Render Broker Metadata
+      document.getElementById("brk-client").textContent = cfg.client_id || "-";
+      document.getElementById("brk-user").textContent = cfg.username || "(Tanpa Username)";
+      document.getElementById("brk-pass").textContent = cfg.has_password ? "Tersimpan (AES-GCM)" : "(Kosong)";
+      document.getElementById("brk-meta").textContent = `${cfg.keepalive || 60}s | TLS: ${cfg.use_tls ? "Ya" : "Tidak"} | Status: ${cfg.enabled ? "Aktif" : "Mati"}`;
+      document.getElementById("mqtt-err-banner").textContent = rt.last_error ? `Catatan Koneksi Broker: ${rt.last_error}` : "";
+
+      // 3. Render Topics Table with Edit & Trash Icons
+      const tbody = document.getElementById("tbl-mqtt-topics");
+      tbody.replaceChildren();
+      (d.topics || []).forEach(t => {
+        const tr = document.createElement("tr");
+
+        // Col 1: Name + Unit
+        const tdName = document.createElement("td");
+        const strong = document.createElement("strong");
+        strong.textContent = t.name;
+        tdName.appendChild(strong);
+        if (t.unit) {
+          const uSpan = document.createElement("div");
+          uSpan.style.fontSize = "0.75rem";
+          uSpan.style.color = "var(--muted)";
+          uSpan.textContent = `Satuan: ${t.unit}`;
+          tdName.appendChild(uSpan);
+        }
+        tr.appendChild(tdName);
+
+        // Col 2: Topic Path
+        const tdPath = document.createElement("td");
+        tdPath.className = "mono";
+        tdPath.textContent = t.topic_path;
+        tr.appendChild(tdPath);
+
+        // Col 3: Direction Badge & QoS
+        const tdDir = document.createElement("td");
+        const bDir = document.createElement("span");
+        bDir.className = t.direction === "subscribe_sensor" ? "badge info" : "badge warn";
+        bDir.textContent = t.direction === "subscribe_sensor" ? `SUB Sensor (QoS ${t.qos})` : `PUB Actuator (QoS ${t.qos})`;
+        tdDir.appendChild(bDir);
+        tr.appendChild(tdDir);
+
+        // Col 4: Risk Level Badge
+        const tdRisk = document.createElement("td");
+        const bRisk = document.createElement("span");
+        bRisk.className = (t.risk_level === "R0" || t.risk_level === "R1") ? "badge ok" : "badge danger";
+        bRisk.textContent = t.risk_level;
+        tdRisk.appendChild(bRisk);
+        tr.appendChild(tdRisk);
+
+        // Col 5: Last Value / Allowlist & Fail-safe
+        const tdVal = document.createElement("td");
+        tdVal.className = "mono";
+        const valLine = document.createElement("div");
+        valLine.textContent = t.last_payload ? `${t.last_payload} ${t.unit || ""}` : "Belum ada data";
+        tdVal.appendChild(valLine);
+        if (t.direction === "publish_actuator") {
+          const subLine = document.createElement("div");
+          subLine.style.fontSize = "0.73rem";
+          subLine.style.color = "var(--muted)";
+          subLine.textContent = `Allow: [${t.allowed_commands || "*"}] | Fail-Safe: ${t.failsafe_timeout}s -> ${t.failsafe_payload}`;
+          tdVal.appendChild(subLine);
+        }
+        tr.appendChild(tdVal);
+
+        // Col 6: Enabled Status
+        const tdStat = document.createElement("td");
+        const bStat = document.createElement("span");
+        bStat.className = t.enabled ? "badge ok" : "badge";
+        bStat.textContent = t.enabled ? "Aktif" : "Nonaktif";
+        tdStat.appendChild(bStat);
+        tr.appendChild(tdStat);
+
+        // Col 7: Action Buttons (Test Publish, Edit ✏️, Trash Delete 🗑️)
+        const tdAct = document.createElement("td");
+        tdAct.style.textAlign = "right";
+        tdAct.style.whiteSpace = "nowrap";
+
+        if (t.direction === "publish_actuator") {
+          const btnPub = document.createElement("button");
+          btnPub.className = "icon-btn";
+          btnPub.style.marginRight = "6px";
+          btnPub.title = "Uji Kirim Perintah ke Aktuator";
+          btnPub.textContent = "Kirim";
+          btnPub.onclick = async () => {
+            const cmd = prompt(`Kirim perintah ke [${t.topic_path}] (Allowlist: ${t.allowed_commands || "bebas"}):`, "ON");
+            if (!cmd) return;
+            let totp = null;
+            if (t.risk_level === "R3") {
+              totp = prompt("Topik ini berlevel R3! Masukkan kode TOTP 6 digit:");
+              if (!totp) return;
+            }
+            try {
+              const res = await api("/mqtt/publish", "POST", { topic_id: t.topic_id, payload: cmd, totp_code: totp });
+              alert(res.message);
+              loadMqttPage();
+            } catch (e) { alert("Gagal: " + e.message); }
+          };
+          tdAct.appendChild(btnPub);
+        }
+
+        const btnEdit = document.createElement("button");
+        btnEdit.className = "icon-btn";
+        btnEdit.style.marginRight = "6px";
+        btnEdit.title = "Edit Topik";
+        btnEdit.textContent = "Edit";
+        btnEdit.onclick = () => openTopicModal(t);
+        tdAct.appendChild(btnEdit);
+
+        const btnTrash = document.createElement("button");
+        btnTrash.className = "danger icon-btn";
+        btnTrash.title = "Hapus Topik";
+        btnTrash.textContent = "Hapus";
+        btnTrash.onclick = async () => {
+          if (!confirm(`Hapus topik "${t.name}" (${t.topic_path})?`)) return;
+          await api("/mqtt/topics/" + t.topic_id, "DELETE");
+          loadMqttPage();
+        };
+        tdAct.appendChild(btnTrash);
+
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+
+      // 4. Render Live Telemetry Table
+      const tbTel = document.getElementById("tbl-mqtt-telemetry");
+      tbTel.replaceChildren();
+      (d.telemetry || []).forEach(row => {
+        const tr = document.createElement("tr");
+        [row.ts, row.topic_name || "-", row.topic_path, row.payload].forEach(v => {
+          const td = document.createElement("td");
+          td.className = "mono";
+          td.textContent = String(v);
+          tr.appendChild(td);
+        });
+        tbTel.appendChild(tr);
+      });
+    }
+
+    // Broker Edit Form Toggle & Save
+    document.getElementById("btn-broker-edit").onclick = () => {
+      const f = document.getElementById("broker-edit-form");
+      f.classList.toggle("hidden");
+      document.getElementById("in-brk-host").value = cachedMqttConfig.broker_host || "127.0.0.1";
+      document.getElementById("in-brk-port").value = cachedMqttConfig.broker_port || 1883;
+      document.getElementById("in-brk-user").value = cachedMqttConfig.username || "";
+      document.getElementById("in-brk-pass").value = "";
+      document.getElementById("in-brk-cid").value = cachedMqttConfig.client_id || "myprivatebot_core";
+      document.getElementById("in-brk-ka").value = cachedMqttConfig.keepalive || 60;
+      document.getElementById("in-brk-enabled").value = cachedMqttConfig.enabled ? "true" : "false";
+    };
+    document.getElementById("btn-broker-cancel").onclick = () => {
+      document.getElementById("broker-edit-form").classList.add("hidden");
+    };
+    document.getElementById("btn-broker-save").onclick = async () => {
+      const payload = {
+        broker_host: document.getElementById("in-brk-host").value.trim(),
+        broker_port: parseInt(document.getElementById("in-brk-port").value, 10) || 1883,
+        username: document.getElementById("in-brk-user").value.trim(),
+        password: document.getElementById("in-brk-pass").value || null,
+        client_id: document.getElementById("in-brk-cid").value.trim(),
+        keepalive: parseInt(document.getElementById("in-brk-ka").value, 10) || 60,
+        use_tls: false,
+        enabled: document.getElementById("in-brk-enabled").value === "true"
+      };
+      await api("/mqtt/config", "PUT", payload);
+      document.getElementById("broker-edit-form").classList.add("hidden");
+      setTimeout(loadMqttPage, 400);
+    };
+    document.getElementById("btn-mqtt-reconnect").onclick = async () => {
+      await api("/mqtt/reconnect", "POST");
+      setTimeout(loadMqttPage, 500);
+    };
+    document.getElementById("btn-mqtt-refresh").onclick = loadMqttPage;
+
+    // Topic Modal (+ Add & ✏️ Edit)
+    function openTopicModal(topic = null) {
+      document.getElementById("topic-modal").classList.remove("hidden");
+      document.getElementById("modal-topic-title").textContent = topic ? `Edit Topik #${topic.topic_id}` : "Tambah Topik MQTT Baru";
+      document.getElementById("in-top-id").value = topic ? topic.topic_id : "";
+      document.getElementById("in-top-name").value = topic ? topic.name : "";
+      document.getElementById("in-top-path").value = topic ? topic.topic_path : "";
+      document.getElementById("in-top-dir").value = topic ? topic.direction : "subscribe_sensor";
+      document.getElementById("in-top-risk").value = topic ? topic.risk_level : "R0";
+      document.getElementById("in-top-qos").value = topic ? String(topic.qos) : "1";
+      document.getElementById("in-top-unit").value = topic ? (topic.unit || "") : "";
+      document.getElementById("in-top-allow").value = topic ? (topic.allowed_commands || "") : "";
+      document.getElementById("in-top-enabled").value = topic ? (topic.enabled ? "true" : "false") : "true";
+      document.getElementById("in-top-min").value = (topic && topic.min_val !== null) ? topic.min_val : "";
+      document.getElementById("in-top-max").value = (topic && topic.max_val !== null) ? topic.max_val : "";
+      document.getElementById("in-top-fstime").value = topic ? (topic.failsafe_timeout || 0) : 0;
+      document.getElementById("in-top-fspayload").value = topic ? (topic.failsafe_payload || "OFF") : "OFF";
+    }
+    function closeTopicModal() {
+      document.getElementById("topic-modal").classList.add("hidden");
+    }
+    document.getElementById("btn-topic-add").onclick = () => openTopicModal(null);
+    document.getElementById("btn-modal-close").onclick = closeTopicModal;
+    document.getElementById("btn-modal-cancel").onclick = closeTopicModal;
+
+    document.getElementById("btn-modal-save").onclick = async () => {
+      const tid = document.getElementById("in-top-id").value;
+      const minRaw = document.getElementById("in-top-min").value;
+      const maxRaw = document.getElementById("in-top-max").value;
+      const payload = {
+        name: document.getElementById("in-top-name").value.trim(),
+        topic_path: document.getElementById("in-top-path").value.trim(),
+        direction: document.getElementById("in-top-dir").value,
+        risk_level: document.getElementById("in-top-risk").value,
+        qos: parseInt(document.getElementById("in-top-qos").value, 10),
+        unit: document.getElementById("in-top-unit").value.trim(),
+        allowed_commands: document.getElementById("in-top-allow").value.trim(),
+        enabled: document.getElementById("in-top-enabled").value === "true",
+        min_val: minRaw !== "" ? parseFloat(minRaw) : null,
+        max_val: maxRaw !== "" ? parseFloat(maxRaw) : null,
+        failsafe_timeout: parseInt(document.getElementById("in-top-fstime").value, 10) || 0,
+        failsafe_payload: document.getElementById("in-top-fspayload").value.trim() || "OFF"
+      };
+      try {
+        if (tid) {
+          await api("/mqtt/topics/" + tid, "PUT", payload);
+        } else {
+          await api("/mqtt/topics", "POST", payload);
+        }
+        closeTopicModal();
+        loadMqttPage();
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+
+    // ================= TAB 3: APPROVALS & TOOLS =================
+    async function loadApprovalsAndTools() {
+      const dApr = await api("/approvals?status=pending");
+      const tbApr = document.getElementById("tbl-approvals");
+      tbApr.replaceChildren();
+      (dApr.approvals || []).forEach(a => {
+        const tr = document.createElement("tr");
+        [a.approval_id, a.tool_name, a.risk_level, a.code_summary, a.payload_hash.slice(0, 14) + "..."].forEach(v => {
+          const td = document.createElement("td");
+          td.className = "mono";
+          td.textContent = String(v);
+          tr.appendChild(td);
+        });
+        const tdAct = document.createElement("td");
+        const btnOk = document.createElement("button");
+        btnOk.className = "primary icon-btn";
+        btnOk.style.marginRight = "6px";
+        btnOk.textContent = "Setujui";
+        btnOk.onclick = async () => {
+          let totp = null;
+          if (a.risk_level === "R3") {
+            totp = prompt("Aksi R3 mewajibkan kode TOTP 6 digit:");
+            if (!totp) return;
+          }
+          try {
+            await api("/approvals/" + a.approval_id + "/decision", "POST", {
+              decision: "approve", payload_hash: a.payload_hash, totp_code: totp
+            });
+            loadApprovalsAndTools();
+          } catch (e) { alert(e.message); }
+        };
+        const btnNo = document.createElement("button");
+        btnNo.className = "danger icon-btn";
+        btnNo.textContent = "Tolak";
+        btnNo.onclick = async () => {
+          await api("/approvals/" + a.approval_id + "/decision", "POST", {
+            decision: "reject", payload_hash: a.payload_hash
+          });
+          loadApprovalsAndTools();
+        };
+        tdAct.appendChild(btnOk);
+        tdAct.appendChild(btnNo);
+        tr.appendChild(tdAct);
+        tbApr.appendChild(tr);
+      });
+
+      const dTools = await api("/tools");
+      const tbTools = document.getElementById("tbl-tools");
+      tbTools.replaceChildren();
+      (dTools.tools || []).forEach(t => {
+        const tr = document.createElement("tr");
+        [t.name, t.risk_level, t.description, t.enabled ? "Aktif" : "Nonaktif"].forEach(v => {
+          const td = document.createElement("td");
+          td.textContent = String(v);
+          tr.appendChild(td);
+        });
+        const tdBtn = document.createElement("td");
+        const btnToggle = document.createElement("button");
+        btnToggle.className = "icon-btn";
+        btnToggle.textContent = t.enabled ? "Matikan" : "Aktifkan";
+        btnToggle.onclick = async () => {
+          const code = prompt("Masukkan kode TOTP 6 digit untuk mengubah status tool:");
+          if (!code) return;
+          try {
+            await api("/tools/" + t.name, "PATCH", { enabled: !t.enabled, totp_code: code });
+            loadApprovalsAndTools();
+          } catch (e) { alert(e.message); }
+        };
+        tdBtn.appendChild(btnToggle);
+        tr.appendChild(tdBtn);
+        tbTools.appendChild(tr);
+      });
+    }
+
+    // ================= TAB 4: WEB CHAT =================
+    async function sendChatMessage() {
+      const input = document.getElementById("chat-input");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      appendChatBubble("user", text);
+      try {
+        const res = await api("/chat", "POST", { text });
+        if (res.text) appendChatBubble("model", res.text);
+      } catch (e) {
+        appendChatBubble("model", "[Error: " + e.message + "]");
+      }
+    }
+    function appendChatBubble(role, text) {
+      const box = document.getElementById("chat-box");
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+    document.getElementById("btn-chat-send").onclick = sendChatMessage;
+    document.getElementById("chat-input").addEventListener("keydown", e => {
+      if (e.key === "Enter") sendChatMessage();
+    });
+
+    // ================= TAB 5: MEMORIES =================
+    async function loadMemories() {
+      const d = await api("/memories");
+      const tbody = document.getElementById("tbl-memories");
+      tbody.replaceChildren();
+      d.memories.forEach(m => {
+        const tr = document.createElement("tr");
+        [m.memory_id, m.kind, m.content, m.provenance].forEach(val => {
+          const td = document.createElement("td");
+          td.textContent = String(val);
+          tr.appendChild(td);
+        });
+        const tdAct = document.createElement("td");
+        tdAct.style.textAlign = "right";
+        const btnEdit = document.createElement("button");
+        btnEdit.className = "icon-btn";
+        btnEdit.textContent = "Edit";
+        btnEdit.style.marginRight = "6px";
+        btnEdit.onclick = async () => {
+          const updated = prompt("Ubah memori:", m.content);
+          if (updated) { await api("/memories/" + m.memory_id, "PATCH", { content: updated }); loadMemories(); }
+        };
+        const btnDel = document.createElement("button");
+        btnDel.className = "danger icon-btn";
+        btnDel.textContent = "Hapus";
+        btnDel.onclick = async () => {
+          await api("/memories/" + m.memory_id, "DELETE");
+          loadMemories();
+        };
+        tdAct.appendChild(btnEdit);
+        tdAct.appendChild(btnDel);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+    }
+    document.getElementById("btn-mem-add").onclick = async () => {
+      const kind = document.getElementById("mem-kind").value;
+      const content = document.getElementById("mem-content").value.trim();
+      if (!content) return;
+      await api("/memories", "POST", { kind, content });
+      document.getElementById("mem-content").value = "";
+      loadMemories();
+    };
+
+
+    // ================= MEMORY CANDIDATE APPROVAL =================
+    async function loadMemoryCandidates() {
+      const tbody = document.getElementById("tbl-memory-candidates");
+      const empty = document.getElementById("memory-candidate-empty");
+      const error = document.getElementById("memory-candidate-error");
+
+      tbody.replaceChildren();
+      empty.classList.add("hidden");
+      error.classList.add("hidden");
+
+      try {
+        const d = await api("/memory-candidates?status=pending");
+        const candidates = d.candidates || [];
+
+        empty.classList.toggle("hidden", candidates.length > 0);
+
+        candidates.forEach(c => {
+          const tr = document.createElement("tr");
+
+          [
+            c.candidate_id,
+            c.kind,
+            c.content,
+            c.source_message_id ?? "-",
+            c.created_at
+          ].forEach(value => {
+            const td = document.createElement("td");
+            td.textContent = String(value ?? "-");
+            tr.appendChild(td);
+          });
+
+          const tdAction = document.createElement("td");
+          tdAction.style.textAlign = "right";
+
+          const btnApprove = document.createElement("button");
+          btnApprove.className = "primary icon-btn";
+          btnApprove.textContent = "Approve";
+          btnApprove.style.marginRight = "6px";
+          btnApprove.onclick = async () => {
+            if (!confirm("Setujui kandidat ini sebagai persistent memory?")) return;
+
+            btnApprove.disabled = true;
+            btnReject.disabled = true;
+
+            try {
+              const result = await api(
+                "/memory-candidates/" + c.candidate_id + "/approve",
+                "POST"
+              );
+              alert("Kandidat disetujui. Memory ID: " + result.memory_id);
+              await Promise.all([
+                loadMemoryCandidates(),
+                loadMemoryCandidateHistory(),
+                loadMemories()
+              ]);
+            } catch (e) {
+              alert("Gagal menyetujui kandidat: " + e.message);
+              btnApprove.disabled = false;
+              btnReject.disabled = false;
+            }
+          };
+
+          const btnReject = document.createElement("button");
+          btnReject.className = "danger icon-btn";
+          btnReject.textContent = "Reject";
+          btnReject.onclick = async () => {
+            if (!confirm("Tolak kandidat ini? Catatan kandidat tetap disimpan dalam riwayat.")) return;
+
+            btnApprove.disabled = true;
+            btnReject.disabled = true;
+
+            try {
+              await api(
+                "/memory-candidates/" + c.candidate_id + "/reject",
+                "POST"
+              );
+              await loadMemoryCandidates();
+              await loadMemoryCandidateHistory();
+            } catch (e) {
+              alert("Gagal menolak kandidat: " + e.message);
+              btnApprove.disabled = false;
+              btnReject.disabled = false;
+            }
+          };
+
+          tdAction.appendChild(btnApprove);
+          tdAction.appendChild(btnReject);
+          tr.appendChild(tdAction);
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        error.textContent = "Gagal memuat kandidat: " + e.message;
+        error.classList.remove("hidden");
+      }
+    }
+
+    async function loadMemoryCandidateHistory() {
+      const tbody = document.getElementById("tbl-memory-candidate-history");
+      const filter = document.getElementById("memory-candidate-history-filter");
+      tbody.replaceChildren();
+
+      try {
+        const status = filter.value;
+        const d = await api(
+          "/memory-candidates?status=" + encodeURIComponent(status)
+        );
+
+        (d.candidates || []).forEach(c => {
+          const tr = document.createElement("tr");
+
+          [
+            c.candidate_id,
+            c.kind,
+            c.content,
+            c.status,
+            c.memory_id ?? "-",
+            c.decided_at ?? "-"
+          ].forEach(value => {
+            const td = document.createElement("td");
+            td.textContent = String(value ?? "-");
+            tr.appendChild(td);
+          });
+
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        alert("Gagal memuat riwayat kandidat: " + e.message);
+      }
+    }
+
+    document.getElementById("memory-candidate-history-filter")
+      .addEventListener("change", loadMemoryCandidateHistory);
+
+    // ================= TAB 6: AUDIT LOG =================
+    async function loadAudit() {
+      const d = await api("/audit");
+      const tbody = document.getElementById("tbl-audit");
+      tbody.replaceChildren();
+      d.logs.forEach(l => {
+        const tr = document.createElement("tr");
+        [l.id, l.ts, l.actor, l.event, l.entry_hash.slice(0, 12) + "...", l.details_json].forEach(val => {
+          const td = document.createElement("td");
+          td.className = "mono";
+          td.textContent = String(val);
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    
+    // ================= TAB GOOGLE & TODOS =================
+    let lastOAuthState = "";
+    async function loadGoogleAndTodos() {
+      const g = await api("/integrations/google/status");
+      const badge = document.getElementById("gg-status-badge");
+      badge.textContent = g.connected ? "Terhubung (" + g.connected_at + " UTC)" : "Belum Terhubung";
+      badge.className = g.connected ? "badge ok" : "badge warn";
+      document.getElementById("in-gg-cid").value = g.client_id || "";
+      document.getElementById("in-gg-uri").value = g.redirect_uri || "http://localhost:8000/v1/dashboard/integrations/google/callback";
+      document.getElementById("in-gg-sec").placeholder = g.has_secret ? "Secret Tersimpan (Isi jika ingin ganti)" : "GOCSPX-...";
+
+      const td = await api("/todos");
+      const tbody = document.getElementById("tbl-todos");
+      tbody.replaceChildren();
+      (td.todos || []).forEach(t => {
+        const tr = document.createElement("tr");
+        [t.todo_id, t.priority, t.project, t.title, t.done ? "Selesai" : "Aktif"].forEach(v => {
+          const cell = document.createElement("td");
+          cell.textContent = String(v);
+          if (t.done) cell.style.textDecoration = "line-through";
+          tr.appendChild(cell);
+        });
+        const tdAct = document.createElement("td");
+        tdAct.style.textAlign = "right";
+        const btnDone = document.createElement("button");
+        btnDone.className = "icon-btn";
+        btnDone.style.marginRight = "6px";
+        btnDone.textContent = t.done ? "Batal" : "Selesai";
+        btnDone.onclick = async () => {
+          await api("/todos/" + t.todo_id + "/toggle?done=" + (!t.done), "PATCH");
+          loadGoogleAndTodos();
+        };
+        const btnDel = document.createElement("button");
+        btnDel.className = "danger icon-btn";
+        btnDel.textContent = "Hapus";
+        btnDel.onclick = async () => {
+          await api("/todos/" + t.todo_id, "DELETE");
+          loadGoogleAndTodos();
+        };
+        tdAct.appendChild(btnDone);
+        tdAct.appendChild(btnDel);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById("btn-gg-save").onclick = async () => {
+      await api("/integrations/google/config", "PUT", {
+        client_id: document.getElementById("in-gg-cid").value.trim(),
+        client_secret: document.getElementById("in-gg-sec").value.trim(),
+        redirect_uri: document.getElementById("in-gg-uri").value.trim()
+      });
+      document.getElementById("in-gg-sec").value = "";
+      alert("Kredensial OAuth Google berhasil disimpan & dienkripsi!");
+      loadGoogleAndTodos();
+    };
+    document.getElementById("btn-gg-auth").onclick = async () => {
+      try {
+        const r = await api("/integrations/google/authorize", "POST");
+        lastOAuthState = r.state;
+        let linkBox = document.getElementById("gg-auth-link-box");
+        if (!linkBox) {
+          linkBox = document.createElement("div");
+          linkBox.id = "gg-auth-link-box";
+          linkBox.style.margin = "10px 0";
+          linkBox.style.padding = "10px";
+          linkBox.style.background = "#090b10";
+          linkBox.style.border = "1px solid var(--border)";
+          linkBox.style.borderRadius = "6px";
+          document.getElementById("btn-gg-auth").parentElement.insertAdjacentElement("afterend", linkBox);
+        }
+        linkBox.innerHTML = `<span style="font-size:0.82rem; color:var(--ok);">Link OAuth siap. Jika tab baru diblokir browser, buka langsung tautan berikut:</span><br><a href="${r.authorize_url}" target="_blank" rel="noopener" style="color:#7dd3fc; font-weight:600; word-break:break-all; font-size:0.84rem;">Lanjutkan Login Google Workspace</a>`;
+        window.open(r.authorize_url, "_blank");
+      } catch (e) {
+        alert("Gagal membuat link OAuth: " + e.message);
+      }
+    };
+    document.getElementById("btn-gg-exchange").onclick = async () => {
+      const val = document.getElementById("in-gg-code").value.trim();
+      if (!val) return;
+      try {
+        await api("/integrations/google/exchange", "POST", { code_or_url: val, state: lastOAuthState });
+        document.getElementById("in-gg-code").value = "";
+        alert("Akun Google Workspace berhasil dihubungkan.");
+        loadGoogleAndTodos();
+      } catch (e) { alert("Gagal: " + e.message); }
+    };
+    document.getElementById("btn-gg-revoke").onclick = async () => {
+      const totp = prompt("Masukkan kode TOTP 6-digit untuk mencabut integrasi Google:");
+      if (!totp || !totp.trim()) return;
+      if (!confirm("Putuskan koneksi Google Workspace?")) return;
+      try {
+        await api("/integrations/google?totp_code=" + encodeURIComponent(totp.trim()), "DELETE");
+        loadGoogleAndTodos();
+      } catch (e) {
+        alert("Gagal mencabut integrasi Google: " + e.message);
+      }
+    };
+    document.getElementById("btn-todo-add").onclick = async () => {
+      const title = document.getElementById("in-todo-title").value.trim();
+      if (!title) return;
+      await api("/todos", "POST", {
+        title,
+        project: document.getElementById("in-todo-proj").value.trim() || "General",
+        priority: document.getElementById("in-todo-prio").value
+      });
+      document.getElementById("in-todo-title").value = "";
+      loadGoogleAndTodos();
+    };
+
+
+    checkInitialSession();
+  </script>
+  <script>
+    // ================= TAB 8: MULTI-PERSONA MANAGEMENT =================
+    let cachedPersonas = [];
+
+    function updatePersonaPromptStats() {
+      const val = document.getElementById("in-per-prompt").value || "";
+      const approxTokens = Math.ceil(val.length / 4);
+      document.getElementById("per-prompt-stats").textContent = `${val.length} karakter (~${approxTokens} token)`;
+    }
+
+    document.getElementById("in-per-prompt").addEventListener("input", updatePersonaPromptStats);
+
+    function openPersonaModal(mode, persona = null) {
+      document.getElementById("per-modal-err").textContent = "";
+      document.getElementById("in-per-mode").value = mode;
+      const slugInput = document.getElementById("in-per-slug");
+
+      if (mode === "edit" && persona) {
+        document.getElementById("modal-persona-title").textContent = `Edit Karakter: ${persona.display_name}`;
+        slugInput.value = persona.slug;
+        slugInput.disabled = true;
+        document.getElementById("in-per-name").value = persona.display_name || "";
+        document.getElementById("in-per-emoji").value = persona.avatar_emoji || "";
+        document.getElementById("in-per-fallback").value = persona.fallback_reply || "";
+        document.getElementById("in-per-desc").value = persona.description || "";
+        document.getElementById("in-per-prompt").value = persona.owner_prompt || "";
+        document.getElementById("in-per-stranger").value = (persona.stranger_canned || []).join("\n");
+        document.getElementById("in-per-busy").value = (persona.busy_canned || []).join("\n");
+        document.getElementById("in-per-reminder").value = (persona.reminder_canned || []).join("\n");
+        document.getElementById("in-per-idle").value = (persona.idle_canned || []).join("\n");
+      } else if (mode === "duplicate" && persona) {
+        document.getElementById("modal-persona-title").textContent = `Duplikat dari ${persona.display_name}`;
+        document.getElementById("in-per-mode").value = "create";
+        slugInput.disabled = false;
+        slugInput.value = `${persona.slug}_copy`;
+        document.getElementById("in-per-name").value = `${persona.display_name} (Custom)`;
+        document.getElementById("in-per-emoji").value = persona.avatar_emoji || "";
+        document.getElementById("in-per-fallback").value = persona.fallback_reply || "Aku siap membantu.";
+        document.getElementById("in-per-desc").value = persona.description || "";
+        document.getElementById("in-per-prompt").value = persona.owner_prompt || "";
+        document.getElementById("in-per-stranger").value = (persona.stranger_canned || []).join("\n");
+        document.getElementById("in-per-busy").value = (persona.busy_canned || []).join("\n");
+        document.getElementById("in-per-reminder").value = (persona.reminder_canned || []).join("\n");
+        document.getElementById("in-per-idle").value = (persona.idle_canned || []).join("\n");
+      } else {
+        document.getElementById("modal-persona-title").textContent = "Buat Karakter Baru";
+        slugInput.disabled = false;
+        slugInput.value = "";
+        document.getElementById("in-per-name").value = "";
+        document.getElementById("in-per-emoji").value = "";
+        document.getElementById("in-per-fallback").value = "Aku siap membantu.";
+        document.getElementById("in-per-desc").value = "";
+        document.getElementById("in-per-prompt").value = "";
+        document.getElementById("in-per-stranger").value = "";
+        document.getElementById("in-per-busy").value = "";
+        document.getElementById("in-per-reminder").value = "";
+        document.getElementById("in-per-idle").value = "";
+      }
+
+      updatePersonaPromptStats();
+      document.getElementById("persona-modal").classList.remove("hidden");
+    }
+
+    function closePersonaModal() {
+      document.getElementById("persona-modal").classList.add("hidden");
+    }
+
+    document.getElementById("btn-persona-new").onclick = () => openPersonaModal("create");
+    document.getElementById("btn-persona-import").onclick = () => document.getElementById("in-persona-import-file").click();
+    document.getElementById("in-persona-import-file").addEventListener("change", async (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      const statusEl = document.getElementById("personas-status");
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (!parsed || !parsed.slug || !parsed.display_name || !parsed.owner_prompt) {
+          throw new Error("File JSON persona harus berisi slug, display_name, dan owner_prompt.");
+        }
+        await api("/personas", "POST", parsed);
+        await loadPersonas();
+        await loadOverview();
+      } catch (e) {
+        statusEl.textContent = `Gagal import JSON: ${e.message}`;
+      } finally {
+        ev.target.value = "";
+      }
+    });
+    document.getElementById("btn-per-close").onclick = closePersonaModal;
+    document.getElementById("btn-per-cancel").onclick = closePersonaModal;
+
+    document.getElementById("btn-per-save").onclick = async () => {
+      const mode = document.getElementById("in-per-mode").value;
+      const slug = document.getElementById("in-per-slug").value.trim().toLowerCase();
+      const errEl = document.getElementById("per-modal-err");
+      errEl.textContent = "";
+
+      const splitLines = (raw) =>
+        (raw || "")
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .filter(Boolean);
+
+      const payload = {
+        display_name: document.getElementById("in-per-name").value.trim(),
+        avatar_emoji: document.getElementById("in-per-emoji").value.trim(),
+        fallback_reply: document.getElementById("in-per-fallback").value.trim() || "Aku siap membantu.",
+        description: document.getElementById("in-per-desc").value.trim(),
+        owner_prompt: document.getElementById("in-per-prompt").value,
+        stranger_canned: splitLines(document.getElementById("in-per-stranger").value),
+        busy_canned: splitLines(document.getElementById("in-per-busy").value),
+        reminder_canned: splitLines(document.getElementById("in-per-reminder").value),
+        idle_canned: splitLines(document.getElementById("in-per-idle").value),
+      };
+
+      try {
+        if (mode === "edit") {
+          await api(`/personas/${encodeURIComponent(slug)}`, "PUT", payload);
+        } else {
+          await api("/personas", "POST", { slug, ...payload });
+        }
+        closePersonaModal();
+        await loadPersonas();
+        await loadOverview();
+      } catch (e) {
+        errEl.textContent = e.message || "Gagal menyimpan karakter.";
+      }
+    };
+
+    async function loadPersonas() {
+      const grid = document.getElementById("personas-grid");
+      const statusEl = document.getElementById("personas-status");
+      statusEl.textContent = "Memuat daftar karakter...";
+      try {
+        const d = await api("/personas");
+        cachedPersonas = d.personas || [];
+        statusEl.textContent = `Total ${cachedPersonas.length} karakter tersedia • Aktif saat ini: ${d.active_slug || "assistant"}`;
+        grid.replaceChildren();
+
+        cachedPersonas.forEach(p => {
+          const card = document.createElement("div");
+          card.className = "stat-box persona-card" + (p.is_active ? " is-active" : "");
+
+          const top = document.createElement("div");
+          const titleRow = document.createElement("div");
+          titleRow.className = "row";
+          titleRow.style.justifyContent = "space-between";
+
+          const titleLeft = document.createElement("div");
+          titleLeft.style.fontWeight = "600";
+          titleLeft.style.fontSize = "1rem";
+          titleLeft.textContent = p.display_name || p.slug;
+          titleRow.appendChild(titleLeft);
+
+          const badges = document.createElement("div");
+          badges.className = "row";
+          badges.style.gap = "5px";
+          if (p.is_builtin) {
+            const bBuilt = document.createElement("span");
+            bBuilt.className = "badge";
+            bBuilt.textContent = "Preset";
+            badges.appendChild(bBuilt);
+          }
+          if (p.is_active) {
+            const bAct = document.createElement("span");
+            bAct.className = "badge ok";
+            bAct.textContent = "AKTIF";
+            badges.appendChild(bAct);
+          }
+          titleRow.appendChild(badges);
+          top.appendChild(titleRow);
+
+          const slugEl = document.createElement("div");
+          slugEl.className = "mono";
+          slugEl.style.color = "var(--info)";
+          slugEl.style.marginTop = "4px";
+          slugEl.textContent = `${botCmdPrefix}persona ${p.slug}`;
+          top.appendChild(slugEl);
+
+          const descEl = document.createElement("div");
+          descEl.style.fontSize = "0.83rem";
+          descEl.style.color = "var(--muted)";
+          descEl.style.marginTop = "6px";
+          descEl.textContent = p.description || "(Tanpa deskripsi)";
+          top.appendChild(descEl);
+
+          const metaEl = document.createElement("div");
+          metaEl.style.fontSize = "0.76rem";
+          metaEl.style.color = "var(--muted)";
+          metaEl.style.marginTop = "8px";
+          const approxTok = Math.ceil((p.owner_prompt || "").length / 4);
+          metaEl.textContent = `Prompt: ~${approxTok} token • Stranger replies: ${(p.stranger_canned || []).length}`;
+          top.appendChild(metaEl);
+
+          card.appendChild(top);
+
+          const actions = document.createElement("div");
+          actions.className = "row";
+          actions.style.flexWrap = "wrap";
+          actions.style.gap = "6px";
+
+          if (!p.is_active) {
+            const btnAct = document.createElement("button");
+            btnAct.className = "primary icon-btn";
+            btnAct.textContent = "Aktifkan";
+            btnAct.onclick = async () => {
+              await api(`/personas/${encodeURIComponent(p.slug)}/activate`, "POST");
+              await loadPersonas();
+              await loadOverview();
+            };
+            actions.appendChild(btnAct);
+          }
+
+          const btnEdit = document.createElement("button");
+          btnEdit.className = "icon-btn";
+          btnEdit.textContent = "Edit";
+          btnEdit.onclick = () => openPersonaModal("edit", p);
+          actions.appendChild(btnEdit);
+
+          const btnDup = document.createElement("button");
+          btnDup.className = "icon-btn";
+          btnDup.textContent = "Duplikat";
+          btnDup.onclick = () => openPersonaModal("duplicate", p);
+          actions.appendChild(btnDup);
+
+          const btnExp = document.createElement("button");
+          btnExp.className = "icon-btn";
+          btnExp.textContent = "Export JSON";
+          btnExp.onclick = () => {
+            const data = {
+              slug: p.slug,
+              display_name: p.display_name,
+              avatar_emoji: p.avatar_emoji || "",
+              description: p.description || "",
+              owner_prompt: p.owner_prompt || "",
+              stranger_canned: p.stranger_canned || [],
+              busy_canned: p.busy_canned || [],
+              reminder_canned: p.reminder_canned || [],
+              idle_canned: p.idle_canned || [],
+              fallback_reply: p.fallback_reply || "Aku siap membantu.",
+            };
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `persona-${p.slug}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          };
+          actions.appendChild(btnExp);
+
+          if (p.is_builtin) {
+            const btnRst = document.createElement("button");
+            btnRst.className = "icon-btn";
+            btnRst.textContent = "Reset";
+            btnRst.onclick = async () => {
+              if (!confirm(`Kembalikan karakter bawaan "${p.display_name}" ke pengaturan awal?`)) return;
+              await api(`/personas/${encodeURIComponent(p.slug)}/reset`, "POST");
+              await loadPersonas();
+              await loadOverview();
+            };
+            actions.appendChild(btnRst);
+          } else {
+            const btnDel = document.createElement("button");
+            btnDel.className = "danger icon-btn";
+            btnDel.textContent = "Hapus";
+            btnDel.onclick = async () => {
+              if (!confirm(`Hapus karakter "${p.display_name}" (${p.slug})?`)) return;
+              await api(`/personas/${encodeURIComponent(p.slug)}`, "DELETE");
+              await loadPersonas();
+              await loadOverview();
+            };
+            actions.appendChild(btnDel);
+          }
+
+          card.appendChild(actions);
+          grid.appendChild(card);
+        });
+      } catch (e) {
+        statusEl.textContent = `Gagal memuat karakter: ${e.message}`;
+      }
+    }
+
+    // ================= TAB 9: SCHEDULES & REMINDERS =================
+    let _parsedScheduleDraft = null;
+
+    async function apiV1(path, method = "GET", body = null) {
+      const headers = { "Content-Type": "application/json" };
+      if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+      const opts = { method, headers, credentials: "same-origin" };
+      if (body !== null) opts.body = JSON.stringify(body);
+      const res = await fetch("/v1" + path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Permintaan gagal (HTTP ${res.status})`);
+      return data;
+    }
+
+    async function loadSchedulesPage() {
+      await Promise.allSettled([loadSchedulesList(), loadAgendaBox()]);
+    }
+
+    async function loadAgendaBox() {
+      const box = document.getElementById("sched-agenda-box");
+      const range = document.getElementById("sched-agenda-range").value || "hari ini";
+      try {
+        const d = await apiV1("/agenda?range_spec=" + encodeURIComponent(range));
+        box.textContent = d.agenda_text || "Tidak ada agenda.";
+      } catch (e) {
+        box.textContent = `Gagal memuat agenda: ${e.message}`;
+      }
+    }
+
+    async function loadSchedulesList() {
+      const tbody = document.getElementById("tbl-schedules");
+      const filter = document.getElementById("sched-status-filter").value || "active";
+      tbody.replaceChildren();
+      try {
+        const d = await apiV1("/reminders?status=" + encodeURIComponent(filter));
+        const rows = d.reminders || [];
+        if (rows.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 7;
+          td.style.color = "var(--muted)";
+          td.textContent = "Tidak ada jadwal untuk filter ini.";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+        rows.forEach(r => {
+          const tr = document.createElement("tr");
+          const nextTime = r.next_fire_at || r.remind_at || "-";
+          const stText = r.status || (r.done ? "completed" : "active");
+
+          [
+            r.id,
+            String(r.kind || "reminder").toUpperCase(),
+            r.message || "-",
+            nextTime,
+            r.delivery_platform || "-",
+          ].forEach((val, idx) => {
+            const td = document.createElement("td");
+            if (idx === 0 || idx === 3 || idx === 4) td.className = "mono";
+            td.textContent = String(val);
+            tr.appendChild(td);
+          });
+
+          const tdSt = document.createElement("td");
+          const bSt = document.createElement("span");
+          bSt.className = stText === "active" ? "badge ok" : (stText === "paused" ? "badge warn" : "badge");
+          bSt.textContent = stText;
+          tdSt.appendChild(bSt);
+          tr.appendChild(tdSt);
+
+          const tdAct = document.createElement("td");
+          tdAct.style.textAlign = "right";
+          tdAct.style.whiteSpace = "nowrap";
+
+          const btnDetail = document.createElement("button");
+          btnDetail.className = "icon-btn";
+          btnDetail.style.marginRight = "5px";
+          btnDetail.textContent = "Detail";
+          btnDetail.onclick = async () => {
+            try {
+              const info = await apiV1(`/reminders/${r.id}`);
+              const box = document.getElementById("sched-detail-box");
+              document.getElementById("sched-detail-title").textContent = `Detail Jadwal #${r.id}`;
+              const occs = (info.next_occurrences_utc || []).map((t, i) => `  ${i + 1}. ${t} UTC`).join("\n") || "  (Tidak ada)";
+              document.getElementById("sched-detail-body").textContent =
+                `${info.summary || ""}\n\n5 Kemunculan Berikutnya:\n${occs}`;
+              box.classList.remove("hidden");
+            } catch (e) {
+              alert(e.message);
+            }
+          };
+          tdAct.appendChild(btnDetail);
+
+          if (stText === "active") {
+            const btnPause = document.createElement("button");
+            btnPause.className = "icon-btn";
+            btnPause.style.marginRight = "5px";
+            btnPause.textContent = "Pause";
+            btnPause.onclick = async () => {
+              await apiV1(`/reminders/${r.id}/pause`, "POST");
+              loadSchedulesPage();
+            };
+            tdAct.appendChild(btnPause);
+
+            const btnDone = document.createElement("button");
+            btnDone.className = "ok-btn icon-btn";
+            btnDone.style.marginRight = "5px";
+            btnDone.textContent = "Done";
+            btnDone.onclick = async () => {
+              await apiV1(`/reminders/${r.id}/done`, "POST");
+              loadSchedulesPage();
+            };
+            tdAct.appendChild(btnDone);
+          } else if (stText === "paused") {
+            const btnRes = document.createElement("button");
+            btnRes.className = "primary icon-btn";
+            btnRes.style.marginRight = "5px";
+            btnRes.textContent = "Resume";
+            btnRes.onclick = async () => {
+              await apiV1(`/reminders/${r.id}/resume`, "POST");
+              loadSchedulesPage();
+            };
+            tdAct.appendChild(btnRes);
+          }
+
+          const btnDel = document.createElement("button");
+          btnDel.className = "danger icon-btn";
+          btnDel.textContent = "Hapus";
+          btnDel.onclick = async () => {
+            if (!confirm(`Hapus jadwal #${r.id} (${r.message})?`)) return;
+            await apiV1(`/reminders/${r.id}`, "DELETE");
+            loadSchedulesPage();
+          };
+          tdAct.appendChild(btnDel);
+
+          tr.appendChild(tdAct);
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 7;
+        td.style.color = "var(--danger)";
+        td.textContent = `Gagal memuat jadwal: ${e.message}`;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      }
+    }
+
+    document.getElementById("btn-sched-parse").onclick = async () => {
+      const text = document.getElementById("sched-input").value.trim();
+      const errEl = document.getElementById("sched-parse-err");
+      const previewBox = document.getElementById("sched-preview-box");
+      errEl.textContent = "";
+      previewBox.classList.add("hidden");
+      if (!text) return;
+      try {
+        const res = await apiV1("/reminders/parse", "POST", { text });
+        _parsedScheduleDraft = res.rule;
+        document.getElementById("sched-preview-summary").textContent = res.summary || "Jadwal terdeteksi";
+        const occList = res.next_occurrences_local || res.next_occurrences_utc || [];
+        document.getElementById("sched-preview-occ").textContent =
+          "Jadwal terdekat:\n" + occList.map((t, i) => `  ${i + 1}. ${t}`).join("\n");
+        previewBox.classList.remove("hidden");
+      } catch (e) {
+        errEl.textContent = e.message || "Gagal mem-parsing jadwal.";
+      }
+    };
+
+    document.getElementById("btn-sched-cancel-preview").onclick = () => {
+      _parsedScheduleDraft = null;
+      document.getElementById("sched-preview-box").classList.add("hidden");
+    };
+
+    document.getElementById("btn-sched-confirm").onclick = async () => {
+      if (!_parsedScheduleDraft) return;
+      try {
+        await apiV1("/reminders", "POST", { rule: _parsedScheduleDraft, confirmed: true });
+        _parsedScheduleDraft = null;
+        document.getElementById("sched-input").value = "";
+        document.getElementById("sched-preview-box").classList.add("hidden");
+        await loadSchedulesPage();
+      } catch (e) {
+        document.getElementById("sched-parse-err").textContent = e.message || "Gagal menyimpan jadwal.";
+      }
+    };
+
+    document.getElementById("btn-sched-refresh").onclick = loadSchedulesPage;
+    document.getElementById("sched-status-filter").addEventListener("change", loadSchedulesList);
+    document.getElementById("btn-sched-agenda").onclick = loadAgendaBox;
+    document.getElementById("sched-agenda-range").addEventListener("change", loadAgendaBox);
+    document.getElementById("btn-sched-detail-close").onclick = () => {
+      document.getElementById("sched-detail-box").classList.add("hidden");
+    };
+  </script>
+</body>
+</html>

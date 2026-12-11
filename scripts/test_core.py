@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""
+MyPrivateBot Core Verification Suite:
+Tests security/auth, cross-platform instance locking, network policies, FTS5 memory,
+memory worker, multi-persona CRUD, Web/PWA routes, Stranger LLM toggle, Schedules v2, and MQTT !send.
+"""
+
+import asyncio
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+# Provide deterministic test secrets before importing core modules
+os.environ.setdefault("BOT_NAME", "MyPrivateBot")
+os.environ.setdefault("OWNER_NAME", "TestOwner")
+os.environ.setdefault("COMMAND_PREFIX", "!")
+os.environ.setdefault("GLOBAL_OWNER_ID", "owner_test_01")
+os.environ.setdefault("DISCORD_OWNER_ID", "111222333444555666")
+os.environ.setdefault("GEMINI_API_KEY", "test_dummy_gemini_key")
+os.environ.setdefault("ADAPTER_SERVICE_TOKEN", "test_adapter_token_" + secrets.token_hex(8))
+os.environ.setdefault("ADAPTER_SHARED_SECRET", secrets.token_hex(32))
+os.environ.setdefault("DASHBOARD_TOTP_SECRET", base64.b32encode(b"12345678901234567890").decode("ascii"))
+os.environ.setdefault("TOKEN_ENCRYPTION_KEY", secrets.token_hex(32))
+os.environ.setdefault("DASHBOARD_USERNAME", "admin")
+os.environ.setdefault("DASHBOARD_PASSWORD", "test_dash_pw_123")
+os.environ.setdefault("DASHBOARD_NETWORK_POLICY", "lan")
+
+import httpx
+
+import core.database as db
+from core.main import app, acquire_instance_lock, release_instance_lock
+from core.config import (
+    ADAPTER_SERVICE_TOKEN,
+    ADAPTER_SHARED_SECRET,
+    DASHBOARD_TOTP_SECRET,
+    DISCORD_OWNER_ID,
+    GLOBAL_OWNER_ID,
+    PREFIX,
+)
+from core.security import generate_totp_code, is_allowed_dashboard_ip
+from core.tools import registry
+from core.llm import extract_code_attachment, get_system_metrics
+from core.api.routes import ChatResponse
+
+
+def sign_hmac(body_bytes: bytes = b"") -> dict:
+    ts = str(time.time())
+    nonce = hashlib.sha256(os.urandom(16)).hexdigest()
+    msg = f"{ts}.{nonce}.".encode("utf-8") + body_bytes
+    sig = hmac.new(ADAPTER_SHARED_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return {
+        "X-Service-Token": ADAPTER_SERVICE_TOKEN,
+        "X-Timestamp": ts,
+        "X-Nonce": nonce,
+        "X-Signature": sig,
+        "Content-Type": "application/json",
+    }
+
+
+async def run_core_tests():
+    print("=====================================================================")
+    print("   MYPRIVATEBOT CORE, SECURITY, WINDOWS PORTABILITY & PWA SUITE      ")
+    print("=====================================================================")
+
+    old_db_path = db.DB_PATH
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db.DB_PATH = os.path.join(tmp_dir, "test_mpb.db")
+        try:
+            await db.init_db()
+            await db.set_kill_switch(False, actor="test_core")
+            await db.set_state("sleep_active", "0")
+            await db.set_state("last_active_platform", "discord")
+            await db.set_state("last_active_external_id", str(DISCORD_OWNER_ID))
+
+            # 1. Cross-platform lock, hardware metrics, and network policy checks
+            acquire_instance_lock()
+            release_instance_lock()
+            hw = get_system_metrics()
+            assert "cpu_percent" in hw and "ram_percent" in hw
+            os.environ["DASHBOARD_NETWORK_POLICY"] = "lan"
+            assert is_allowed_dashboard_ip("127.0.0.1") is True
+            assert is_allowed_dashboard_ip("192.168.1.50") is True
+            assert is_allowed_dashboard_ip("100.71.125.76") is True
+            assert is_allowed_dashboard_ip("8.8.8.8") is False
+            os.environ["DASHBOARD_NETWORK_POLICY"] = "localhost"
+            assert is_allowed_dashboard_ip("192.168.1.50") is False
+            os.environ["DASHBOARD_NETWORK_POLICY"] = "lan"
+            print("[PASS] 01. Cross-platform Lock, Hardware Metrics & Network Policy Verified")
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://127.0.0.1:8000", timeout=20.0
+            ) as client:
+                # 2. Legacy Desktop/Finance routes removed + PWA routes live
+                assert (await client.post("/v1/desktop/pair", json={})).status_code == 404
+                assert (await client.get("/v1/finance/summary")).status_code == 404
+                assert (await client.post("/v1/%20outbox/poll")).status_code == 404
+
+                r_meta = await client.get("/v1/dashboard/meta")
+                assert r_meta.status_code == 200 and r_meta.json()["bot_name"] == "MyPrivateBot"
+                assert (await client.get("/")).status_code == 200
+                assert (await client.get("/chat")).status_code == 200
+                r_man = await client.get("/manifest.json")
+                assert r_man.status_code == 200 and r_man.json()["start_url"] == "/chat"
+                assert (await client.get("/icon.svg")).status_code == 200
+                print("[PASS] 02. Legacy Routes Removed & Web/PWA Routes Verified")
+
+                # 3. Identity resolve, !pair, stranger rejection, !claim, replay, !stats, principals CRUD
+                sec_discord_id = "777888999000111222"
+                b_res = json.dumps({"platform": "discord", "external_id": sec_discord_id}).encode("utf-8")
+                r_res = await client.post("/v1/identity/resolve", content=b_res, headers=sign_hmac(b_res))
+                assert r_res.status_code == 200 and r_res.json()["trust_level"] == "stranger"
+
+                b_spair = json.dumps({
+                    "platform": "discord",
+                    "external_id": "999999999999999999",
+                    "channel_id": "dm",
+                    "message_id": f"spair_{time.time()}",
+                    "text": f"{PREFIX}pair",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_spair = await client.post("/v1/chat", content=b_spair, headers=sign_hmac(b_spair))
+                assert "ditolak" in r_spair.json()["text"].lower()
+
+                b_opair = json.dumps({
+                    "platform": "discord",
+                    "external_id": str(DISCORD_OWNER_ID),
+                    "channel_id": "dm",
+                    "message_id": f"opair_{time.time()}",
+                    "text": f"{PREFIX}pair",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_opair = await client.post("/v1/chat", content=b_opair, headers=sign_hmac(b_opair))
+                m_code = re.search(r"Kode:\s*`([A-Z0-9]{6})`", r_opair.json()["text"])
+                assert m_code, f"Pairing code missing: {r_opair.text}"
+                pair_code = m_code.group(1)
+
+                b_claim = json.dumps({
+                    "platform": "discord",
+                    "external_id": sec_discord_id,
+                    "channel_id": "dm",
+                    "message_id": f"claim_{time.time()}",
+                    "text": f"{PREFIX}claim {pair_code}",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_claim = await client.post("/v1/chat", content=b_claim, headers=sign_hmac(b_claim))
+                assert r_claim.status_code == 200 and "Berhasil" in r_claim.json()["text"]
+
+                b_stats = json.dumps({
+                    "platform": "discord",
+                    "external_id": sec_discord_id,
+                    "channel_id": "dm",
+                    "message_id": f"stats_{time.time()}",
+                    "text": f"{PREFIX}stats",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_stats = await client.post("/v1/chat", content=b_stats, headers=sign_hmac(b_stats))
+                assert "STATISTIK SISTEM" in r_stats.json()["text"]
+
+                r_plist = await client.get("/v1/identity/principals", headers=sign_hmac(b""))
+                matched = [p for p in r_plist.json()["principals"] if p["external_id"] == sec_discord_id]
+                assert len(matched) == 1
+                pid_to_revoke = matched[0]["principal_id"]
+                assert (await client.delete(f"/v1/identity/principals/{pid_to_revoke}", headers=sign_hmac(b""))).status_code == 200
+                print("[PASS] 03. Identity Resolve, Pair/Claim, Stats & Principals CRUD Verified")
+
+                # 4. Todo commands + reminders_delete R2 gate
+                b_tadd = json.dumps({
+                    "platform": "discord",
+                    "external_id": str(DISCORD_OWNER_ID),
+                    "channel_id": "dm",
+                    "message_id": f"tadd_{time.time()}",
+                    "text": f"{PREFIX}todo add HIGH Refactor Windows runner",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                assert (await client.post("/v1/chat", content=b_tadd, headers=sign_hmac(b_tadd))).status_code == 200
+                todos_db = await db.list_todos(include_done=False)
+                assert len(todos_db) >= 1 and todos_db[0]["priority"] == "HIGH"
+
+                r_del_all = await db.add_reminder(
+                    user_id=str(DISCORD_OWNER_ID),
+                    remind_at_utc_str="2026-12-31 09:00:00",
+                    message="Recurring check",
+                    global_owner_id=GLOBAL_OWNER_ID,
+                    delivery_platform="discord",
+                )
+                task_id = await db.create_agent_task("Delete recurring", "discord", str(DISCORD_OWNER_ID))
+                _, c_dict, p_hash, _ = registry.validate_and_canonicalize("reminders_delete", {"reminder_id": str(r_del_all)})
+                _, apr_id = await db.create_tool_call_and_approval(
+                    task_id=task_id, tool_name="reminders_delete", risk_level="R2",
+                    args_dict=c_dict, payload_hash=p_hash, code_summary="Hapus reminder",
+                    requested_via="discord", requires_approval=True
+                )
+                b_dec = json.dumps({
+                    "decision": "approved",
+                    "payload_hash": p_hash,
+                    "decided_by_external_id": str(DISCORD_OWNER_ID),
+                    "platform": "discord",
+                }).encode("utf-8")
+                r_dec = await client.post(f"/v1/approvals/{apr_id}/decision", content=b_dec, headers=sign_hmac(b_dec))
+                assert r_dec.status_code == 200
+                print("[PASS] 04. Todo Commands & Approval Decision Flow Verified")
+
+                # 5. Web Dashboard Login, CSRF, /chat/history, Google Revoke TOTP Guard
+                r_login = await client.post("/v1/dashboard/login", json={
+                    "username": os.environ["DASHBOARD_USERNAME"],
+                    "password": os.environ["DASHBOARD_PASSWORD"],
+                })
+                assert r_login.status_code == 200
+                csrf_headers = {"X-CSRF-Token": r_login.json()["csrf_token"]}
+                r_hist = await client.get("/v1/dashboard/chat/history?limit=10", headers=csrf_headers)
+                assert r_hist.status_code == 200 and r_hist.json()["active_persona"]["slug"] == "assistant"
+
+                r_rev_no = await client.delete("/v1/dashboard/integrations/google", headers=csrf_headers)
+                assert r_rev_no.status_code == 403
+                totp_ok = generate_totp_code(DASHBOARD_TOTP_SECRET)
+                r_rev_ok = await client.delete(
+                    "/v1/dashboard/integrations/google",
+                    headers={**csrf_headers, "X-TOTP-Code": totp_ok},
+                )
+                assert r_rev_ok.status_code == 200
+                print("[PASS] 05. Web Login, PWA History & TOTP Guard Verified")
+
+                # 6. FTS5 Memory & Code Extraction
+                disp, atts = extract_code_attachment("Ini kode:\n```python\n" + "\n".join(f"x{i}={i}" for i in range(12)) + "\n```")
+                assert len(atts) == 1 and atts[0]["filename"] == "output.py"
+                mid = await db.add_memory("Mosquitto MQTT broker running on port 1883", kind="semantic")
+                res_fts = await db.search_relevant_memories("Mosquitto broker", GLOBAL_OWNER_ID, limit=5)
+                assert any(r["memory_id"] == mid for r in res_fts)
+                print("[PASS] 06. FTS5 Memory & Code Attachment Verified")
+
+                # 7. Built-in Personas (assistant, coach, engineer), CRUD & !persona Switch
+                r_plist = await client.get("/v1/dashboard/personas", headers=csrf_headers)
+                slugs = {p["slug"] for p in r_plist.json()["personas"]}
+                assert {"assistant", "coach", "engineer"}.issubset(slugs)
+                assert r_plist.json()["active_slug"] == "assistant"
+
+                r_pcreate = await client.post("/v1/dashboard/personas", headers=csrf_headers, json={
+                    "slug": "mentor",
+                    "display_name": "Tech Mentor",
+                    "description": "Sharp mentor",
+                    "owner_prompt": "Reply calmly and sharply.",
+                    "stranger_canned": ["Access denied."],
+                    "busy_canned": ["Busy ({reason})."],
+                    "fallback_reply": "Ready.",
+                })
+                assert r_pcreate.status_code == 200
+                assert (await client.delete("/v1/dashboard/personas/assistant", headers=csrf_headers)).status_code == 400
+                assert (await client.delete("/v1/dashboard/personas/mentor", headers=csrf_headers)).status_code == 200
+
+                b_pswitch = json.dumps({
+                    "platform": "discord",
+                    "external_id": str(DISCORD_OWNER_ID),
+                    "channel_id": "dm",
+                    "message_id": f"pswitch_{time.time()}",
+                    "text": f"{PREFIX}persona engineer",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_sw = await client.post("/v1/chat", content=b_pswitch, headers=sign_hmac(b_pswitch))
+                assert r_sw.status_code == 200 and "Technical Engineer" in r_sw.json()["text"]
+                print("[PASS] 07. Built-in Personas CRUD & !persona Switch Verified")
+
+                # 8. Stranger Canned vs Context-Aware LLM Toggle & Isolation
+                import core.llm as core_llm
+                import core.api.routes as api_routes
+                api_routes._stranger_last_llm_ts.clear()
+
+                await client.post("/v1/dashboard/control", headers=csrf_headers, json={"action": "stranger_llm_on"})
+                orig_gen = core_llm.llm_provider.generate
+                captured = {}
+
+                async def _mock_stranger(**kwargs):
+                    captured.update(kwargs)
+                    return "(ignore) Mau minta tolong gratisan? Tidak tahu diri, pergi sana.", False
+
+                core_llm.llm_provider.generate = _mock_stranger
+                try:
+                    b_str = json.dumps({
+                        "platform": "discord",
+                        "external_id": "888888888888888888",
+                        "channel_id": "dm",
+                        "message_id": f"str_{time.time()}",
+                        "text": "tolong kerjakan PR aku dong",
+                        "is_dm": True,
+                        "is_mentioned": True,
+                    }).encode("utf-8")
+                    r_str = await client.post("/v1/chat", content=b_str, headers=sign_hmac(b_str))
+                    assert r_str.status_code == 200 and r_str.json()["mode"] == "STRANGER_LLM"
+                    assert "ignore" not in r_str.json()["text"]
+                    assert "<pesan_orang_asing>" in captured.get("user_prompt", "")
+                finally:
+                    core_llm.llm_provider.generate = orig_gen
+                await client.post("/v1/dashboard/control", headers=csrf_headers, json={"action": "stranger_llm_off"})
+                print("[PASS] 08. Stranger Canned/LLM Toggle & Isolation Verified")
+
+                # 9. Schedules Parse/Create/Pause/Resume & MQTT !send
+                r_parse = await client.post("/v1/reminders/parse", headers=csrf_headers, json={"text": "setiap hari jam 08:00 cek server"})
+                assert r_parse.status_code == 200
+                r_cr = await client.post("/v1/reminders", headers=csrf_headers, json={"rule": r_parse.json()["rule"], "confirmed": True})
+                assert r_cr.status_code == 200
+
+                tid_pub = await db.create_mqtt_topic({
+                    "name": "Desk Lamp",
+                    "topic_path": "home/lamp/cmd",
+                    "direction": "publish_actuator",
+                    "risk_level": "R0",
+                    "allowed_commands": "ON,OFF",
+                    "enabled": True,
+                })
+                from core.mqtt_service import mqtt_manager
+                orig_pub = mqtt_manager.publish_actuator_command
+                async def _mock_pub(t, p, actor="test"):
+                    return True, f"Sent '{p}' ({actor})"
+                mqtt_manager.publish_actuator_command = _mock_pub
+                try:
+                    b_send = json.dumps({
+                        "platform": "discord",
+                        "external_id": str(DISCORD_OWNER_ID),
+                        "channel_id": "dm",
+                        "message_id": f"send_{time.time()}",
+                        "text": f"{PREFIX}send Desk Lamp ON",
+                        "is_dm": True,
+                        "is_mentioned": True,
+                    }).encode("utf-8")
+                    r_send = await client.post("/v1/chat", content=b_send, headers=sign_hmac(b_send))
+                    assert r_send.status_code == 200 and "home/lamp/cmd" in r_send.json()["text"]
+                finally:
+                    mqtt_manager.publish_actuator_command = orig_pub
+                    await db.delete_mqtt_topic(tid_pub)
+                print("[PASS] 09. Schedules v2 & MQTT !send Verified")
+
+            print("=====================================================================")
+            print("   ALL 9 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!               ")
+            print("=====================================================================")
+        finally:
+            db.DB_PATH = old_db_path
+
+
+if __name__ == "__main__":
+    asyncio.run(run_core_tests())
