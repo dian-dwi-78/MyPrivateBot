@@ -9,8 +9,9 @@ apscheduler>=3.10.4,<4.0.0
 # AI & LLM
 google-genai>=0.3.0
 
-# Discord Adapter (Optional) & HTTP Client
+# Bot Adapters (Optional: Discord & Telegram)
 discord.py>=2.4.0,<3.0.0
+python-telegram-bot[job-queue]>=21.6,<22.0
 httpx>=0.27.2,<1.0.0
 
 # Utilities, Timezones & System Monitoring

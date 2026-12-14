@@ -334,6 +334,7 @@ async def execute_command(
             f"• `{PREFIX}sleep` / `{PREFIX}wake` — Mode tidur / bangunkan bot\n"
             f"• `{PREFIX}persona [slug]` — Lihat atau ganti karakter/kepribadian aktif\n"
             f"• `{PREFIX}model [nama|fallback on|off]` — Lihat atau ganti model Gemini & auto-fallback\n"
+            f"• `{PREFIX}money help` / `{PREFIX}expense` / `{PREFIX}income` — Kelola keuangan (DM-Only)\n"
             f"• `{PREFIX}send <perangkat> <pesan>` — Kirim pesan/perintah MQTT ke perangkat publisher\n"
             f"• `{PREFIX}status` — Cek kondisi perangkat keras host server\n"
             f"• `{PREFIX}pair <kode>` — Hubungkan akun ke identitas Owner"
@@ -819,6 +820,20 @@ async def execute_command(
             )
         except ValueError as ve:
             return ChatResponse(text=f"Gagal mengganti model: {ve}", mode="COMMAND")
+
+    # 17. !money / !income / !expense / !transfer (Deterministic Finance DM-Only)
+    if command in ("money", "keuangan", "income", "expense", "transfer"):
+        from core.config import FEATURE_FINANCE
+        if not FEATURE_FINANCE:
+            return ChatResponse(text="Fitur keuangan sedang dinonaktifkan (`FEATURE_FINANCE=0`).", mode="COMMAND")
+        import core.finance_engine as fin
+        reply_fin = await fin.handle_finance_command(
+            command=command if command != "keuangan" else "money",
+            raw_args_list=args,
+            message_id=req.message_id,
+            is_dm=req.is_dm,
+        )
+        return ChatResponse(text=reply_fin, mode="COMMAND")
 
     return ChatResponse(
         text=f"Perintah tidak dikenal: `{command}`. Ketik `{PREFIX}help` untuk daftar.",

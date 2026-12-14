@@ -136,6 +136,7 @@ def get_server_health_context() -> str:
 class LLMProvider:
     def __init__(self):
         self._client = None
+        self._api_key = GEMINI_API_KEY
         self.model_name = GEMINI_MODEL
         self.fallback_models: List[str] = list(GEMINI_FALLBACK_MODELS)
         self.auto_fallback: bool = GEMINI_AUTO_FALLBACK
@@ -143,13 +144,19 @@ class LLMProvider:
         self.last_fallback_note: str = ""
         self.last_error: str = ""
 
+    def reload_api_key(self, api_key: str) -> None:
+        self._api_key = (api_key or "").strip()
+        self._client = None
+
     @property
     def client(self):
         if self._client is None:
-            if not GEMINI_API_KEY:
+            import os
+            key = (self._api_key or os.getenv("GEMINI_API_KEY", "") or GEMINI_API_KEY).strip()
+            if not key:
                 raise RuntimeError("CRITICAL: GEMINI_API_KEY tidak ditemukan di .env")
             self._client = genai.Client(
-                api_key=GEMINI_API_KEY,
+                api_key=key,
                 http_options=types.HttpOptions(
                     timeout=60000,
                 ),

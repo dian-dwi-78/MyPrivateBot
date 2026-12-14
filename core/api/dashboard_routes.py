@@ -1,13 +1,17 @@
+import os
 import datetime
 import time
 from typing import Dict, Any, Optional, List
+from dotenv import dotenv_values
 from fastapi import APIRouter, Request, Response, Depends, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 import core.database as db
 from core.config import (
-    BUILD, BOT_NAME, OWNER_NAME, PREFIX, GLOBAL_OWNER_ID,
+    BUILD, BOT_NAME, OWNER_NAME, PREFIX, GLOBAL_OWNER_ID, LOCAL_TZ,
     DASHBOARD_SESSION_TTL_SEC, DASHBOARD_NETWORK_POLICY,
+    ENV_PATH, upsert_env_keys,
 )
 from core.security import (
     verify_dashboard_network_access, verify_totp_code,
@@ -18,6 +22,7 @@ from core.log_buffer import get_logs, get_log_counts, clear_logs
 from core.scheduler import busy_state, is_sleeping, set_sleeping
 from core.api.routes import chat_endpoint, ChatRequest
 from core.mqtt_service import mqtt_manager
+from core.adapter_manager import adapter_manager
 
 dashboard_router = APIRouter(prefix="/v1/dashboard", tags=["dashboard"])
 
@@ -507,6 +512,12 @@ class WebApprovalDecision(BaseModel):
     payload_hash: str
     totp_code: Optional[str] = None
 
+class WebApprovalEditRequest(BaseModel):
+    to_email: Optional[str] = None
+    cc: Optional[str] = None
+    subject: Optional[str] = None
+    body_text: Optional[str] = None
+
 class ToolToggleRequest(BaseModel):
     enabled: bool
     totp_code: str  # Re-auth required (FR-W5)
@@ -514,6 +525,28 @@ class ToolToggleRequest(BaseModel):
 @dashboard_router.get("/approvals", dependencies=[Depends(verify_dashboard_session)])
 async def web_list_approvals(status: Optional[str] = "pending"):
     return {"approvals": await db.list_approvals(status=status)}
+
+@dashboard_router.post("/approvals/{approval_id}/edit", dependencies=[Depends(verify_dashboard_session)])
+async def web_edit_pending_approval(approval_id: str, req: WebApprovalEditRequest):
+    import json
+    rec = await db.get_approval_with_call(approval_id)
+    if not rec or rec.get("status") != "pending":
+        raise HTTPException(status_code=404, detail="Antrean approval pending tidak ditemukan.")
+    cur_args = json.loads(rec.get("args_json") or "{}")
+    if req.to_email is not None and req.to_email.strip():
+        cur_args["to_email"] = req.to_email.strip()
+    if req.cc is not None:
+        cur_args["cc"] = req.cc.strip() or None
+    if req.subject is not None and req.subject.strip():
+        cur_args["subject"] = req.subject.strip()
+    if req.body_text is not None and req.body_text.strip():
+        cur_args["body_text"] = req.body_text.strip()
+    _, canonical_dict, new_hash, new_summary = registry.validate_and_canonicalize(rec["tool_name"], cur_args)
+    ok = await db.update_pending_approval_args(approval_id, canonical_dict, new_hash, new_summary)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Gagal memperbarui draf approval.")
+    await db.write_audit_log("owner:web", "approval_draft_edited", approval_id, {"tool": rec["tool_name"]})
+    return {"status": "updated", "approval_id": approval_id, "payload_hash": new_hash, "summary": new_summary, "args": canonical_dict}
 
 @dashboard_router.post("/approvals/{approval_id}/decision", dependencies=[Depends(verify_dashboard_session)])
 async def web_decide_approval(approval_id: str, req: WebApprovalDecision):
@@ -551,7 +584,8 @@ async def web_toggle_tool(tool_name: str, req: ToolToggleRequest):
     return {"status": "updated", "tool_name": tool_name, "enabled": req.enabled}
 
 from core.google_workspace import (
-    generate_google_oauth_url, exchange_google_oauth_code, revoke_google_integration
+    generate_google_oauth_url, exchange_google_oauth_code, revoke_google_integration,
+    create_gmail_draft, send_gmail_message, fetch_unread_primary_emails,
 )
 
 from core.mqtt_service import mqtt_manager
@@ -740,6 +774,205 @@ async def web_google_revoke(request: Request, totp_code: Optional[str] = None):
     await db.write_audit_log("owner:web", "google_integration_revoked", None, {})
     return {"status": "revoked"}
 
+class WebEmailComposeRequest(BaseModel):
+    to_email: str
+    cc: Optional[str] = None
+    subject: str
+    body_text: str
+    action: str = "send"  # "send" | "draft" | "queue_approval"
+    reply_to_message_id: Optional[str] = None
+    thread_id: Optional[str] = None
+
+@dashboard_router.get("/integrations/google/triage", dependencies=[Depends(verify_dashboard_session)])
+async def web_google_email_triage():
+    try:
+        emails = await fetch_unread_primary_emails(max_results=6)
+        return {"emails": emails}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@dashboard_router.post("/integrations/google/compose", dependencies=[Depends(verify_dashboard_session)])
+async def web_google_email_compose(req: WebEmailComposeRequest):
+    try:
+        if req.action == "draft":
+            msg = await create_gmail_draft(req.to_email, req.subject, req.body_text)
+            await db.write_audit_log("owner:web", "gmail_draft_created", req.to_email, {})
+            return {"status": "drafted", "message": msg}
+        if req.action == "queue_approval":
+            task_id = await db.create_agent_task(
+                f"Kirim email ke {req.to_email}", "web", "owner_dashboard", status="awaiting_approval"
+            )
+            args_in = {
+                "to_email": req.to_email,
+                "subject": req.subject,
+                "body_text": req.body_text,
+                "cc": req.cc or None,
+                "reply_to_message_id": req.reply_to_message_id or None,
+                "thread_id": req.thread_id or None,
+            }
+            _, c_dict, p_hash, c_sum = registry.validate_and_canonicalize("gmail_send_email", args_in)
+            _, apr_id = await db.create_tool_call_and_approval(
+                task_id=task_id, tool_name="gmail_send_email", risk_level="R2",
+                args_dict=c_dict, payload_hash=p_hash, code_summary=c_sum,
+                requested_via="web_dashboard", requires_approval=True
+            )
+            return {"status": "queued", "approval_id": apr_id, "message": f"Draf masuk antrean persetujuan ({apr_id})."}
+        msg = await send_gmail_message(
+            to_email=req.to_email,
+            subject=req.subject,
+            body_text=req.body_text,
+            cc=req.cc,
+            reply_to_message_id=req.reply_to_message_id,
+            thread_id=req.thread_id,
+        )
+        await db.write_audit_log("owner:web", "gmail_sent_direct", req.to_email, {"subject": req.subject[:80]})
+        return {"status": "sent", "message": msg}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+# ==========================================
+# 6b. WEB BOT TOKENS & ADAPTER SETTINGS (TOTP STEP-UP)
+# ==========================================
+def _mask_secret(val: str) -> str:
+    clean = (val or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "*" * len(clean)
+    return f"{clean[:4]}...{clean[-4:]}"
+
+
+def _read_env_merged() -> Dict[str, str]:
+    merged = dict(os.environ)
+    if os.path.isfile(ENV_PATH):
+        for k, v in dotenv_values(ENV_PATH).items():
+            if v is not None:
+                merged[k] = str(v)
+    return merged
+
+
+class BotSettingsUpdateRequest(BaseModel):
+    totp_code: str
+    discord_token: Optional[str] = None
+    discord_owner_id: Optional[str] = None
+    telegram_bot_token: Optional[str] = None
+    telegram_owner_id: Optional[str] = None
+    gemini_api_key: Optional[str] = None
+    bot_name: Optional[str] = None
+    owner_name: Optional[str] = None
+    prefix: Optional[str] = None
+    local_tz: Optional[str] = None
+    clear_discord_token: bool = False
+    clear_telegram_token: bool = False
+    restart_adapters: bool = True
+
+
+@dashboard_router.get("/settings/bots", dependencies=[Depends(verify_dashboard_session)])
+async def web_get_bot_settings():
+    env = _read_env_merged()
+    dc_tok = env.get("DISCORD_TOKEN", "").strip()
+    tg_tok = env.get("TELEGRAM_BOT_TOKEN", "").strip()
+    gem_key = env.get("GEMINI_API_KEY", "").strip()
+    return {
+        "bot_name": env.get("BOT_NAME", BOT_NAME).strip() or BOT_NAME,
+        "owner_name": env.get("OWNER_NAME", OWNER_NAME).strip() or OWNER_NAME,
+        "prefix": (env.get("COMMAND_PREFIX") or env.get("PREFIX") or PREFIX).strip() or PREFIX,
+        "local_tz": (env.get("BOT_TIMEZONE") or env.get("LOCAL_TZ") or str(LOCAL_TZ)).strip() or str(LOCAL_TZ),
+        "discord_owner_id": env.get("DISCORD_OWNER_ID", "").strip(),
+        "telegram_owner_id": env.get("TELEGRAM_OWNER_ID", "").strip(),
+        "has_discord_token": bool(dc_tok and "your_discord" not in dc_tok.lower()),
+        "discord_token_masked": _mask_secret(dc_tok) if (dc_tok and "your_discord" not in dc_tok.lower()) else "",
+        "has_telegram_token": bool(tg_tok and "your_telegram" not in tg_tok.lower()),
+        "telegram_token_masked": _mask_secret(tg_tok) if (tg_tok and "your_telegram" not in tg_tok.lower()) else "",
+        "has_gemini_key": bool(gem_key and "your_gemini" not in gem_key.lower()),
+        "gemini_key_masked": _mask_secret(gem_key) if (gem_key and "your_gemini" not in gem_key.lower()) else "",
+        "runtime": adapter_manager.status(),
+    }
+
+
+@dashboard_router.post("/settings/bots", dependencies=[Depends(verify_dashboard_session)])
+async def web_update_bot_settings(req: BotSettingsUpdateRequest):
+    if not verify_totp_code((req.totp_code or "").strip()):
+        await db.write_audit_log("owner:web", "bot_settings_totp_failed", None, {})
+        raise HTTPException(status_code=403, detail="Kode TOTP 6-digit wajib valid untuk menyimpan token dan konfigurasi bot.")
+
+    updates: Dict[str, str] = {}
+    if req.clear_discord_token:
+        updates["DISCORD_TOKEN"] = ""
+    elif req.discord_token is not None and req.discord_token.strip():
+        updates["DISCORD_TOKEN"] = req.discord_token.strip()
+
+    if req.discord_owner_id is not None:
+        updates["DISCORD_OWNER_ID"] = req.discord_owner_id.strip()
+
+    if req.clear_telegram_token:
+        updates["TELEGRAM_BOT_TOKEN"] = ""
+    elif req.telegram_bot_token is not None and req.telegram_bot_token.strip():
+        updates["TELEGRAM_BOT_TOKEN"] = req.telegram_bot_token.strip()
+
+    if req.telegram_owner_id is not None:
+        updates["TELEGRAM_OWNER_ID"] = req.telegram_owner_id.strip()
+
+    if req.gemini_api_key is not None and req.gemini_api_key.strip():
+        updates["GEMINI_API_KEY"] = req.gemini_api_key.strip()
+
+    if req.bot_name is not None and req.bot_name.strip():
+        updates["BOT_NAME"] = req.bot_name.strip()
+    if req.owner_name is not None and req.owner_name.strip():
+        updates["OWNER_NAME"] = req.owner_name.strip()
+    if req.prefix is not None and req.prefix.strip():
+        updates["COMMAND_PREFIX"] = req.prefix.strip()
+    if req.local_tz is not None and req.local_tz.strip():
+        updates["BOT_TIMEZONE"] = req.local_tz.strip()
+
+    if updates:
+        upsert_env_keys(updates, ENV_PATH)
+
+    if "GEMINI_API_KEY" in updates:
+        llm_provider.reload_api_key(updates["GEMINI_API_KEY"])
+
+    conn = await db.get_db()
+    try:
+        for plat, ext_key in (("discord", "DISCORD_OWNER_ID"), ("telegram", "TELEGRAM_OWNER_ID")):
+            ext_id = updates.get(ext_key, "").strip()
+            if ext_id:
+                await conn.execute(
+                    """
+                    INSERT OR IGNORE INTO principals (platform, external_id, global_owner_id, trust_level, verified_at)
+                    VALUES (?, ?, ?, 'owner', datetime('now'))
+                    """,
+                    (plat, ext_id, GLOBAL_OWNER_ID),
+                )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    if req.restart_adapters and adapter_manager.is_managed():
+        adapter_manager.sync_from_env()
+
+    changed_keys = sorted(updates.keys())
+    await db.write_audit_log("owner:web", "bot_settings_updated", ",".join(changed_keys), {"restart_adapters": req.restart_adapters})
+    return {
+        "status": "saved",
+        "changed_keys": changed_keys,
+        "runtime": adapter_manager.status(),
+    }
+
+
+@dashboard_router.post("/settings/bots/{platform}/{action}", dependencies=[Depends(verify_dashboard_session)])
+async def web_control_bot_adapter(platform: str, action: str):
+    plat = platform.strip().lower()
+    act = action.strip().lower()
+    if plat not in ("discord", "telegram"):
+        raise HTTPException(status_code=400, detail="Platform harus 'discord' atau 'telegram'.")
+    if act not in ("start", "stop", "restart"):
+        raise HTTPException(status_code=400, detail="Action harus 'start', 'stop', atau 'restart'.")
+    res = getattr(adapter_manager, act)(plat)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Gagal mengendalikan adapter."))
+    await db.write_audit_log("owner:web", f"adapter_{act}", plat, res)
+    return {"status": "ok", "action": act, "platform": plat, "result": res, "runtime": adapter_manager.status()}
+
 @dashboard_router.get("/todos", dependencies=[Depends(verify_dashboard_session)])
 async def web_list_todos():
     return {"todos": await db.list_todos(include_done=True)}
@@ -889,3 +1122,430 @@ async def api_snooze_reminder(reminder_id: int, req: ScheduleSnoozeWebRequest):
 async def api_get_agenda(range_spec: str = "hari ini"):
     from core.api.routes import render_local_agenda_text
     return {"agenda_text": await render_local_agenda_text(range_spec)}
+
+
+# ==========================================
+# PRO FINANCE DASHBOARD API (/v1/finance/*)
+# ==========================================
+import core.finance_engine as fin_eng
+from core.finance_engine import (
+    parse_strict_amount, compute_account_balances, compute_monthly_report,
+    get_recent_transactions, list_accounts, list_categories,
+    record_transaction, reverse_transaction,
+    create_or_update_account, set_account_archive_or_default,
+    create_or_update_category, archive_or_merge_category,
+    export_transactions_csv, format_idr,
+)
+
+finance_api_router = APIRouter(prefix="/v1/finance", tags=["Finance Web API"])
+
+
+def _reject_adapter_token_si16(request: Request):
+    if request.headers.get("X-Service-Token") or request.headers.get("X-Signature"):
+        raise HTTPException(
+            status_code=403,
+            detail="SI-16 Violation: Adapter service token is strictly forbidden on /v1/finance/*.",
+        )
+
+
+class FinanceTxnWebRequest(BaseModel):
+    kind: str
+    amount_raw: str
+    account_id: int
+    to_account_id: Optional[int] = None
+    category_id: Optional[int] = None
+    note: str = ""
+
+
+class FinanceUndoWebRequest(BaseModel):
+    txn_id: Optional[int] = None
+
+
+class FinanceAccountWebRequest(BaseModel):
+    action: str = "save"  # save | set_default | archive | unarchive
+    account_id: Optional[int] = None
+    name: str = ""
+    type: str = "cash"
+    opening_balance_raw: str = "0"
+    is_default: bool = False
+    low_balance_warn_raw: Optional[str] = None
+
+
+class FinanceCategoryWebRequest(BaseModel):
+    action: str = "save"  # save | archive | unarchive | merge
+    category_id: Optional[int] = None
+    name: str = ""
+    kind: str = "expense"
+    sort_order: int = 50
+    merge_into_id: Optional[int] = None
+
+
+class FinanceBudgetWebRequest(BaseModel):
+    category_id: int
+    monthly_limit_raw: str
+    warn_pct: int = 80
+
+
+class FinanceRecurringWebRequest(BaseModel):
+    title: str
+    kind: str = "expense"
+    amount_raw: str
+    account_id: int
+    to_account_id: Optional[int] = None
+    category_id: Optional[int] = None
+    day_of_month: int = 1
+    auto_post: bool = True
+    note: str = ""
+
+
+class FinanceGoalWebRequest(BaseModel):
+    name: str
+    target_raw: str
+    current_raw: str = "0"
+    account_id: Optional[int] = None
+    deadline: str = ""
+
+
+class FinanceGoalContributeRequest(BaseModel):
+    amount_raw: str
+
+
+@finance_api_router.get("/summary")
+async def get_finance_dashboard_summary(
+    request: Request,
+    period: str = "ini",
+    limit: int = 25,
+    include_archived: bool = False,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    from core.config import FEATURE_FINANCE
+    if not FEATURE_FINANCE:
+        raise HTTPException(status_code=403, detail="Fitur keuangan sedang dinonaktifkan.")
+
+    accounts, total_idr = await compute_account_balances(include_archived=include_archived)
+    for a in accounts:
+        a["balance_formatted"] = format_idr(int(a["balance_idr"]))
+        a["opening_formatted"] = format_idr(int(a["opening_balance_idr"]))
+
+    categories = await list_categories(include_archived=include_archived)
+    report = await compute_monthly_report(period)
+    report["total_income_formatted"] = format_idr(report["total_income_idr"])
+    report["total_expense_formatted"] = format_idr(report["total_expense_idr"])
+    report["net_formatted"] = format_idr(report["net_idr"])
+    report["top_categories_formatted"] = [
+        {"name": cname, "amount_idr": camt, "formatted": format_idr(camt)}
+        for cname, camt in report["top_categories"]
+    ]
+
+    recent = await get_recent_transactions(limit=limit)
+    for r in recent:
+        r["amount_formatted"] = format_idr(int(r["amount_idr"]))
+
+    analytics = await fin_eng.compute_pro_analytics(period)
+    await db.write_audit_log("owner:web", "fin_dashboard_viewed", report["period"], {})
+    return {
+        "status": "ok",
+        "total_balance_idr": total_idr,
+        "total_balance_formatted": format_idr(total_idr),
+        "accounts": accounts,
+        "categories": categories,
+        "report": report,
+        "analytics": analytics,
+        "recent_transactions": recent,
+    }
+
+
+@finance_api_router.get("/transactions")
+async def get_finance_transactions_filtered(
+    request: Request,
+    period: Optional[str] = "all",
+    kind: Optional[str] = None,
+    account_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    q: Optional[str] = None,
+    limit: int = 60,
+    offset: int = 0,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        rows = await fin_eng.search_transactions(
+            period_spec=period,
+            kind=kind,
+            account_id=account_id,
+            category_id=category_id,
+            q_text=q,
+            limit=limit,
+            offset=offset,
+        )
+        return {"status": "ok", "transactions": rows}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/budgets")
+async def post_finance_budget(
+    request: Request,
+    body: FinanceBudgetWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        lim = parse_strict_amount(str(body.monthly_limit_raw))
+        rec = await fin_eng.upsert_budget(body.category_id, lim, body.warn_pct)
+        return {"status": "ok", "budget": rec}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.delete("/budgets/{budget_id}")
+async def delete_finance_budget_web(
+    request: Request,
+    budget_id: int,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    ok = await fin_eng.delete_budget(budget_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Budget tidak ditemukan.")
+    return {"status": "deleted"}
+
+
+@finance_api_router.post("/recurring")
+async def post_finance_recurring(
+    request: Request,
+    body: FinanceRecurringWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        amt = parse_strict_amount(str(body.amount_raw))
+        rec = await fin_eng.create_recurring_bill(
+            title=body.title, kind=body.kind, amount_idr=amt,
+            account_id=body.account_id, category_id=body.category_id,
+            to_account_id=body.to_account_id, day_of_month=body.day_of_month,
+            auto_post=body.auto_post, note=body.note,
+        )
+        return {"status": "ok", "recurring": rec}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/recurring/{rec_id}/toggle")
+async def toggle_finance_recurring_web(
+    request: Request,
+    rec_id: int,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    rec = await fin_eng.toggle_recurring_bill(rec_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recurring bill tidak ditemukan.")
+    return {"status": "ok", "recurring": rec}
+
+
+@finance_api_router.delete("/recurring/{rec_id}")
+async def delete_finance_recurring_web(
+    request: Request,
+    rec_id: int,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    ok = await fin_eng.delete_recurring_bill(rec_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Recurring bill tidak ditemukan.")
+    return {"status": "deleted"}
+
+
+@finance_api_router.post("/recurring/run")
+async def run_finance_recurring_now(
+    request: Request,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    processed = await fin_eng.run_due_recurring_bills()
+    return {"status": "ok", "processed_count": len(processed)}
+
+
+@finance_api_router.post("/goals")
+async def post_finance_goal(
+    request: Request,
+    body: FinanceGoalWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        tgt = parse_strict_amount(str(body.target_raw))
+        raw_cur = str(body.current_raw or "0").strip()
+        cur = 0 if raw_cur in ("", "0") else parse_strict_amount(raw_cur)
+        goal = await fin_eng.create_savings_goal(
+            name=body.name, target_idr=tgt, current_idr=cur,
+            account_id=body.account_id, deadline=body.deadline,
+        )
+        return {"status": "ok", "goal": goal}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/goals/{goal_id}/contribute")
+async def contribute_finance_goal_web(
+    request: Request,
+    goal_id: int,
+    body: FinanceGoalContributeRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        delta = parse_strict_amount(str(body.amount_raw))
+        goal = await fin_eng.contribute_savings_goal(goal_id, delta)
+        return {"status": "ok", "goal": goal}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.delete("/goals/{goal_id}")
+async def delete_finance_goal_web(
+    request: Request,
+    goal_id: int,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    ok = await fin_eng.delete_savings_goal(goal_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Target tabungan tidak ditemukan.")
+    return {"status": "deleted"}
+
+
+@finance_api_router.post("/transactions")
+async def post_finance_transaction_web(
+    request: Request,
+    body: FinanceTxnWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        amt = parse_strict_amount(str(body.amount_raw))
+        if body.kind not in ("income", "expense", "transfer", "adjustment"):
+            raise ValueError("Jenis transaksi tidak valid.")
+        if body.kind == "transfer":
+            if not body.to_account_id or int(body.to_account_id) == int(body.account_id):
+                raise ValueError("Pilih akun tujuan transfer yang berbeda dari akun asal.")
+        elif body.kind in ("income", "expense") and not body.category_id:
+            raise ValueError("Kategori wajib dipilih untuk pemasukan/pengeluaran.")
+
+        import secrets
+        ref = f"web_{int(time.time()*1000)}_{secrets.token_hex(3)}"
+        row, created = await record_transaction(
+            kind=body.kind,
+            amount_idr=amt,
+            account_id=int(body.account_id),
+            to_account_id=int(body.to_account_id) if body.to_account_id else None,
+            category_id=int(body.category_id) if body.category_id else None,
+            note=body.note,
+            source="web",
+            source_ref=ref,
+        )
+        return {"status": "ok", "transaction": row, "created": created}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/transactions/undo")
+async def undo_finance_transaction_web(
+    request: Request,
+    body: FinanceUndoWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        import secrets
+        res = await reverse_transaction(
+            target_txn_id=body.txn_id,
+            source="web",
+            source_ref=f"web_undo_{int(time.time()*1000)}_{secrets.token_hex(3)}",
+        )
+        return {"status": "ok", "result": res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/accounts")
+async def manage_finance_account_web(
+    request: Request,
+    body: FinanceAccountWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        if body.action == "save":
+            raw_open = str(body.opening_balance_raw or "0").strip()
+            open_idr = 0 if raw_open == "0" else parse_strict_amount(raw_open)
+            warn_idr = None
+            if body.low_balance_warn_raw and str(body.low_balance_warn_raw).strip() not in ("", "0"):
+                warn_idr = parse_strict_amount(str(body.low_balance_warn_raw))
+            acc = await create_or_update_account(
+                name=body.name,
+                acc_type=body.type,
+                opening_balance_idr=open_idr,
+                is_default=body.is_default,
+                low_balance_warn_idr=warn_idr,
+            )
+            return {"status": "ok", "account": acc}
+        else:
+            if not body.account_id:
+                raise ValueError("account_id wajib diisi.")
+            acc = await set_account_archive_or_default(int(body.account_id), body.action)
+            return {"status": "ok", "account": acc}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.post("/categories")
+async def manage_finance_category_web(
+    request: Request,
+    body: FinanceCategoryWebRequest,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    try:
+        if body.action == "save":
+            cat = await create_or_update_category(name=body.name, kind=body.kind, sort_order=body.sort_order)
+            return {"status": "ok", "category": cat}
+        else:
+            if not body.category_id:
+                raise ValueError("category_id wajib diisi.")
+            cat = await archive_or_merge_category(
+                category_id=int(body.category_id),
+                action=body.action,
+                merge_into_id=body.merge_into_id,
+            )
+            return {"status": "ok", "category": cat}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@finance_api_router.get("/export.csv")
+async def export_finance_csv_endpoint(
+    request: Request,
+    period: Optional[str] = None,
+    totp_code: Optional[str] = None,
+    session: Dict[str, Any] = Depends(verify_dashboard_session),
+):
+    _reject_adapter_token_si16(request)
+    code_val = (request.headers.get("X-TOTP-Code") or totp_code or "").strip()
+    if not code_val or not verify_totp_code(code_val):
+        await db.write_audit_log("owner:web", "fin_csv_export_totp_failed", period, {})
+        raise HTTPException(
+            status_code=403,
+            detail="Kode TOTP 6-digit wajib dan harus valid untuk mengekspor CSV keuangan (Step-Up Auth).",
+        )
+
+    csv_text = await export_transactions_csv(period_spec=period)
+    await db.write_audit_log("owner:web", "fin_csv_exported", period or "all", {"bytes": len(csv_text)})
+    filename = f"myprivatebot_finance_{period or 'all'}.csv"
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

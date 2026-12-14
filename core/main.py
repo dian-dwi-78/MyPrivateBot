@@ -4,7 +4,7 @@ import asyncio
 import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from core.config import BASE_DIR, BOT_NAME, BUILD, CORE_HOST, CORE_PORT
 from core.log_buffer import install_log_capture
@@ -15,9 +15,10 @@ from core.memory_worker import start_memory_worker, stop_memory_worker
 install_log_capture()
 from core.scheduler import start_scheduler, stop_scheduler
 from core.mqtt_service import mqtt_manager
+from core.adapter_manager import adapter_manager
 from core.security import verify_dashboard_network_access
 from core.api.routes import router
-from core.api.dashboard_routes import dashboard_router, schedule_api_router
+from core.api.dashboard_routes import dashboard_router, finance_api_router, schedule_api_router
 
 # aiomqtt requires SelectorEventLoop on Windows (ProactorEventLoop lacks add_reader)
 if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
@@ -97,10 +98,16 @@ async def lifespan(app: FastAPI):
         await mqtt_manager.start()
         mqtt_started = True
 
+        adapter_manager.start_enabled()
+
         yield
 
     finally:
         print(f"\n=== {BOT_NAME.upper()} CORE SHUTTING DOWN ===")
+        try:
+            adapter_manager.stop_all()
+        except Exception as exc:
+            print("[SHUTDOWN ERROR] Adapters:", type(exc).__name__)
         if worker_started:
             try:
                 await stop_memory_worker()
@@ -140,6 +147,7 @@ async def add_security_headers(request: Request, call_next):
 app.include_router(router)
 app.include_router(dashboard_router)
 app.include_router(schedule_api_router)
+app.include_router(finance_api_router)
 
 
 @app.get("/", dependencies=[Depends(verify_dashboard_network_access)])
@@ -160,6 +168,14 @@ async def serve_manifest():
 @app.get("/icon.svg")
 async def serve_icon():
     return FileResponse(os.path.join(BASE_DIR, "web", "icon.svg"), media_type="image/svg+xml")
+
+
+@app.get("/user-custom.css")
+async def serve_user_custom_css():
+    custom_path = os.path.join(BASE_DIR, "user_custom", "custom.css")
+    if os.path.isfile(custom_path):
+        return FileResponse(custom_path, media_type="text/css")
+    return Response(content="/* Add personal overrides in user_custom/custom.css */\n", media_type="text/css")
 
 
 if __name__ == "__main__":

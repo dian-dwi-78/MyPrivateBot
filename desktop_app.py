@@ -137,6 +137,7 @@ class ManagedServerRunner:
 
     def _popen_kwargs(self) -> dict:
         env = os.environ.copy()
+        env.setdefault("MPB_MANAGED_ADAPTERS", "1")
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONPATH"] = BASE_DIR + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -173,7 +174,7 @@ class ManagedServerRunner:
 
     def start(self, open_browser_on_ready: bool = True, start_route: str = "/") -> None:
         self._stopping = False
-        bot_name, host, port, discord_token = _load_runtime_env()
+        bot_name, host, port, _discord_token = _load_runtime_env()
         disp_host = _display_host(host)
         health_url = f"http://{disp_host}:{port}/v1/health"
         target_url = f"http://{disp_host}:{port}{start_route}"
@@ -212,14 +213,6 @@ class ManagedServerRunner:
             self.append(f"Core online: http://{disp_host}:{port}/", force_level="INFO")
             if open_browser_on_ready:
                 webbrowser.open(target_url)
-
-            if discord_token and "your_discord" not in discord_token.lower():
-                self.append("Starting Discord adapter...", force_level="INFO")
-                self._discord_proc = subprocess.Popen(
-                    [py, os.path.join("adapters", "discord_bot", "bot.py")],
-                    **self._popen_kwargs(),
-                )
-                threading.Thread(target=self._pump_stream, args=(self._discord_proc, "DISCORD"), daemon=True).start()
 
         threading.Thread(target=_wait_and_launch, daemon=True).start()
 

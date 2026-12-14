@@ -488,7 +488,7 @@ registry.register(ToolSpec(
 # ==========================================
 # PRODUCTIVITY UPGRADE TOOLS: GMAIL DRAFT & TODOS
 # ==========================================
-from core.google_workspace import create_gmail_draft
+from core.google_workspace import create_gmail_draft, send_gmail_message
 
 # 13. gmail_create_draft (R2 - Requires Explicit Approval -> FR-G4)
 class GmailDraftArgs(BaseModel):
@@ -649,4 +649,235 @@ registry.register(ToolSpec(
     args_schema=ScheduleCreateArgs,
     handler=_handle_schedule_create,
     summary_builder=_summary_schedule_create
+))
+
+# ==========================================
+# EMAIL DIRECT SEND & PENDING DRAFT REVISION (R2 + R0)
+# ==========================================
+class GmailSendArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    to_email: str = Field(..., min_length=3, max_length=160, description="Alamat email penerima")
+    subject: str = Field(..., min_length=1, max_length=180, description="Subjek email")
+    body_text: str = Field(..., min_length=1, max_length=6000, description="Isi lengkap email yang akan dikirim")
+    cc: Optional[str] = Field(default=None, max_length=300, description="Alamat CC opsional (pisah koma)")
+    reply_to_message_id: Optional[str] = Field(default=None, max_length=250, description="Header Message-ID jika membalas email")
+    thread_id: Optional[str] = Field(default=None, max_length=120, description="Gmail threadId jika membalas thread")
+
+async def _handle_gmail_send(args: GmailSendArgs, ctx: Dict[str, Any]) -> str:
+    return await send_gmail_message(
+        to_email=args.to_email,
+        subject=args.subject,
+        body_text=args.body_text,
+        cc=args.cc,
+        reply_to_message_id=args.reply_to_message_id,
+        thread_id=args.thread_id,
+    )
+
+registry.register(ToolSpec(
+    name="gmail_send_email",
+    description="Menyiapkan pengiriman email langsung lewat Gmail setelah Owner meninjau preview dan klik Setujui (R2).",
+    risk_level=RiskLevel.R2,
+    args_schema=GmailSendArgs,
+    handler=_handle_gmail_send,
+    summary_builder=lambda a: f"Kirim Email langsung ke '{a.to_email}' | Subjek: '{a.subject}'"
+))
+
+class GmailRevisePendingArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    approval_id: Optional[str] = Field(default=None, max_length=64, description="ID approval email tertunda (kosong = terbaru)")
+    to_email: Optional[str] = Field(default=None, max_length=160, description="Alamat penerima baru jika diubah")
+    cc: Optional[str] = Field(default=None, max_length=300, description="Alamat CC baru jika diubah")
+    subject: Optional[str] = Field(default=None, max_length=180, description="Subjek baru jika diubah")
+    body_text: Optional[str] = Field(default=None, max_length=6000, description="Isi teks email hasil koreksi lengkap")
+
+async def _handle_gmail_revise_pending(args: GmailRevisePendingArgs, ctx: Dict[str, Any]) -> str:
+    pending = await db.list_approvals(status="pending", limit=20)
+    target = None
+    for p in pending:
+        if p.get("tool_name") not in ("gmail_send_email", "gmail_create_draft"):
+            continue
+        if args.approval_id and p.get("approval_id") == args.approval_id.strip():
+            target = p
+            break
+        if not args.approval_id:
+            target = p
+            break
+    if not target:
+        return "Tidak ada antrean approval email yang masih pending untuk dikoreksi. Buat baru dengan `gmail_send_email`."
+
+    cur_args = json.loads(target.get("args_json") or "{}")
+    if args.to_email is not None and args.to_email.strip():
+        cur_args["to_email"] = args.to_email.strip()
+    if args.cc is not None:
+        cur_args["cc"] = args.cc.strip() or None
+    if args.subject is not None and args.subject.strip():
+        cur_args["subject"] = args.subject.strip()
+    if args.body_text is not None and args.body_text.strip():
+        cur_args["body_text"] = args.body_text.strip()
+
+    _, canonical_dict, new_hash, new_summary = registry.validate_and_canonicalize(target["tool_name"], cur_args)
+    ok = await db.update_pending_approval_args(
+        approval_id=target["approval_id"],
+        args_dict=canonical_dict,
+        payload_hash=new_hash,
+        code_summary=new_summary,
+    )
+    if not ok:
+        return "Gagal memperbarui antrean email (mungkin sudah kedaluwarsa atau diproses)."
+    return (
+        f"Preview email (`{target['approval_id']}`) berhasil diperbarui & menunggu persetujuan:\n"
+        f"- Kepada: {canonical_dict.get('to_email')}\n"
+        f"- Subjek: {canonical_dict.get('subject')}\n"
+        f"- Isi:\n{canonical_dict.get('body_text')}"
+    )
+
+registry.register(ToolSpec(
+    name="gmail_revise_pending_email",
+    description="Merevisi To, CC, Subject, atau isi draf email yang sedang menunggu persetujuan sebelum dikirim (R0).",
+    risk_level=RiskLevel.R0,
+    args_schema=GmailRevisePendingArgs,
+    handler=_handle_gmail_revise_pending,
+    summary_builder=lambda a: f"Revisi preview email tertunda ({a.approval_id or 'terbaru'})"
+))
+
+# ==========================================
+# PRO FINANCE AGENT TOOLS (R1 READ + R2 WRITE)
+# ==========================================
+class FinanceSummaryArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    period: str = Field(default="ini", max_length=16, description="Periode: 'ini', 'lalu', atau 'YYYY-MM'")
+
+async def _handle_finance_summary(args: FinanceSummaryArgs, ctx: Dict[str, Any]) -> str:
+    import core.finance_engine as fin
+    from core.config import FEATURE_FINANCE
+    if not FEATURE_FINANCE:
+        return "Fitur keuangan sedang dinonaktifkan."
+    accounts, total_idr = await fin.compute_account_balances(include_archived=False)
+    rep = await fin.compute_monthly_report(args.period)
+    ana = await fin.compute_pro_analytics(rep["period"])
+
+    acc_lines = [f"  • @{a['name']} ({a['type']}): {fin.format_idr(int(a['balance_idr']))}" for a in accounts]
+    cat_lines = [f"  • {c['name']}: {c['formatted']} ({c['share_pct']}%)" for c in ana["category_breakdown"][:6]]
+    alert_lines = []
+    for b in ana["budget_alerts"]:
+        alert_lines.append(f"  ⚠️ Budget {b['category_name']}: {b['spent_formatted']} / {b['limit_formatted']} ({b['used_pct']}%)")
+    for lb in ana["low_balance_alerts"]:
+        alert_lines.append(f"  ⚠️ Saldo @{lb['name']} rendah: {lb['balance_formatted']} (batas {lb['warn_formatted']})")
+
+    out = [
+        f"📊 **Ringkasan Keuangan ({rep['period']})**",
+        f"Total Saldo: **{fin.format_idr(total_idr)}**",
+        f"Pemasukan: {fin.format_idr(rep['total_income_idr'])} | Pengeluaran: {fin.format_idr(rep['total_expense_idr'])} | Net: {fin.format_idr(rep['net_idr'])}",
+        f"Savings Rate: **{ana['savings_rate_pct']}%** | Rata-rata/hari: {ana['daily_avg_expense_formatted']} | Proyeksi bulan ini: {ana['projected_expense_formatted']}",
+        "\n**Saldo Akun:**\n" + ("\n".join(acc_lines) or "  (Belum ada akun)"),
+        "\n**Pengeluaran Terbesar:**\n" + ("\n".join(cat_lines) or "  (Belum ada pengeluaran)"),
+    ]
+    if alert_lines:
+        out.append("\n**Peringatan:**\n" + "\n".join(alert_lines))
+    return "\n".join(out)
+
+registry.register(ToolSpec(
+    name="finance_get_summary",
+    description="Melihat ringkasan saldo akun, cashflow bulanan, savings rate, proyeksi pengeluaran, dan alert budget (R1 - Audit).",
+    risk_level=RiskLevel.R1,
+    args_schema=FinanceSummaryArgs,
+    handler=_handle_finance_summary,
+    summary_builder=lambda a: f"Lihat ringkasan & analitik keuangan periode '{a.period}'"
+))
+
+async def _handle_finance_budgets(args: FinanceSummaryArgs, ctx: Dict[str, Any]) -> str:
+    import core.finance_engine as fin
+    from core.config import FEATURE_FINANCE
+    if not FEATURE_FINANCE:
+        return "Fitur keuangan sedang dinonaktifkan."
+    budgets = await fin.list_budgets_with_usage(args.period)
+    rec_bills = await fin.list_recurring_bills()
+    goals = await fin.list_savings_goals()
+    lines = ["📋 **Status Budget, Tagihan Berulang & Target Tabungan:**"]
+    if budgets:
+        lines.append("\n**Budget Kategori:**")
+        for b in budgets:
+            lines.append(f"  • {b['category_name']}: {b['spent_formatted']} / {b['limit_formatted']} ({b['used_pct']}% — {b['status'].upper()})")
+    else:
+        lines.append("\n• Belum ada budget kategori terpasang.")
+    if rec_bills:
+        lines.append("\n**Tagihan / Transaksi Berulang:**")
+        for r in rec_bills[:8]:
+            st = "Aktif" if r["enabled"] else "Nonaktif"
+            lines.append(f"  • {r['title']} ({r['kind']} {r['amount_formatted']}, tgl {r['day_of_month']}, {st})")
+    if goals:
+        lines.append("\n**Target Tabungan (Goals):**")
+        for g in goals[:6]:
+            lines.append(f"  • {g['name']}: {g['current_formatted']} / {g['target_formatted']} ({g['progress_pct']}%)")
+    return "\n".join(lines)
+
+registry.register(ToolSpec(
+    name="finance_budget_status",
+    description="Melihat status budget kategori, tagihan berulang (recurring bills), dan target tabungan (R1).",
+    risk_level=RiskLevel.R1,
+    args_schema=FinanceSummaryArgs,
+    handler=_handle_finance_budgets,
+    summary_builder=lambda a: f"Cek budget & recurring keuangan periode '{a.period}'"
+))
+
+class FinanceRecordArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    kind: str = Field(..., pattern=r"^(expense|income|transfer)$", description="Jenis transaksi: 'expense', 'income', atau 'transfer'")
+    amount_idr: int = Field(..., gt=0, le=99999999999, description="Nominal Rupiah bilangan bulat positif (mis. 50000 untuk Rp50.000)")
+    account_name: Optional[str] = Field(default=None, max_length=60, description="Nama akun sumber (kosong = akun default)")
+    to_account_name: Optional[str] = Field(default=None, max_length=60, description="Nama akun tujuan (khusus transfer)")
+    category_name: Optional[str] = Field(default=None, max_length=60, description="Nama kategori (mis. Makan, Transport, Gaji)")
+    note: str = Field(default="", max_length=150, description="Catatan singkat transaksi")
+
+async def _handle_finance_record(args: FinanceRecordArgs, ctx: Dict[str, Any]) -> str:
+    import core.finance_engine as fin
+    import secrets
+    from core.config import FEATURE_FINANCE
+    if not FEATURE_FINANCE:
+        return "Fitur keuangan sedang dinonaktifkan."
+    acc = await fin.resolve_account(args.account_name)
+    to_acc_id = None
+    cat_id = None
+    if args.kind == "transfer":
+        if not args.to_account_name:
+            raise ValueError("Akun tujuan wajib disebutkan untuk transfer.")
+        to_acc = await fin.resolve_account(args.to_account_name)
+        to_acc_id = to_acc["account_id"]
+    else:
+        cat_target = args.category_name or "Lainnya"
+        cat = await fin.resolve_category(cat_target, args.kind)
+        cat_id = cat["category_id"]
+
+    ref = f"agent_{int(datetime.datetime.now().timestamp()*1000)}_{secrets.token_hex(3)}"
+    txn, _ = await fin.record_transaction(
+        kind=args.kind,
+        amount_idr=int(args.amount_idr),
+        account_id=int(acc["account_id"]),
+        to_account_id=to_acc_id,
+        category_id=cat_id,
+        note=args.note or "",
+        source="command",
+        source_ref=ref,
+    )
+    _, new_total = await fin.compute_account_balances(include_archived=False)
+    return (
+        f"Transaksi **#{txn['txn_id']}** ({args.kind.upper()}) senilai **{fin.format_idr(int(args.amount_idr))}** "
+        f"berhasil dicatat ke akun **@{acc['name']}**. Total saldo sekarang: **{fin.format_idr(new_total)}**."
+    )
+
+def _summary_fin_record(a: FinanceRecordArgs) -> str:
+    import core.finance_engine as fin
+    amt_str = fin.format_idr(int(a.amount_idr))
+    acc_str = f"@{a.account_name}" if a.account_name else "Akun Default"
+    if a.kind == "transfer":
+        return f"Transfer {amt_str} dari {acc_str} ke @{a.to_account_name or '?'}"
+    return f"Catat {a.kind} {amt_str} ({acc_str} | {a.category_name or 'Lainnya'}): {a.note or '-'}"
+
+registry.register(ToolSpec(
+    name="finance_record_transaction",
+    description="Mencatat pemasukan, pengeluaran, atau transfer ke ledger keuangan dari chat natural dengan persetujuan Owner (R2).",
+    risk_level=RiskLevel.R2,
+    args_schema=FinanceRecordArgs,
+    handler=_handle_finance_record,
+    summary_builder=_summary_fin_record
 ))

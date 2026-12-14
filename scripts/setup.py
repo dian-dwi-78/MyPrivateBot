@@ -71,13 +71,17 @@ def _write_env(path: str, cfg: Dict[str, str]) -> None:
         "",
         f"DISCORD_TOKEN={cfg['DISCORD_TOKEN']}",
         f"DISCORD_OWNER_ID={cfg['DISCORD_OWNER_ID']}",
+        f"TELEGRAM_BOT_TOKEN={cfg['TELEGRAM_BOT_TOKEN']}",
+        f"TELEGRAM_OWNER_ID={cfg['TELEGRAM_OWNER_ID']}",
         "",
         f"GOOGLE_CLIENT_ID={cfg['GOOGLE_CLIENT_ID']}",
         f"GOOGLE_CLIENT_SECRET={cfg['GOOGLE_CLIENT_SECRET']}",
         f"GOOGLE_REDIRECT_URI={cfg['GOOGLE_REDIRECT_URI']}",
         "",
         f"FEATURE_SCHEDULE_V2={cfg['FEATURE_SCHEDULE_V2']}",
+        f"FEATURE_FINANCE={cfg['FEATURE_FINANCE']}",
         f"STRANGER_COOLDOWN_SEC={cfg['STRANGER_COOLDOWN_SEC']}",
+        f"MPB_MANAGED_ADAPTERS={cfg['MPB_MANAGED_ADAPTERS']}",
         "",
     ]
     with open(path, "w", encoding="utf-8") as f:
@@ -119,11 +123,15 @@ def main() -> int:
         "ADAPTER_SHARED_SECRET": existing.get("ADAPTER_SHARED_SECRET") or secrets.token_hex(32),
         "DISCORD_TOKEN": existing.get("DISCORD_TOKEN") or "",
         "DISCORD_OWNER_ID": existing.get("DISCORD_OWNER_ID") or "",
+        "TELEGRAM_BOT_TOKEN": existing.get("TELEGRAM_BOT_TOKEN") or "",
+        "TELEGRAM_OWNER_ID": existing.get("TELEGRAM_OWNER_ID") or "",
         "GOOGLE_CLIENT_ID": existing.get("GOOGLE_CLIENT_ID") or "",
         "GOOGLE_CLIENT_SECRET": existing.get("GOOGLE_CLIENT_SECRET") or "",
         "GOOGLE_REDIRECT_URI": existing.get("GOOGLE_REDIRECT_URI") or "",
         "FEATURE_SCHEDULE_V2": existing.get("FEATURE_SCHEDULE_V2") or "1",
+        "FEATURE_FINANCE": existing.get("FEATURE_FINANCE") or "1",
         "STRANGER_COOLDOWN_SEC": existing.get("STRANGER_COOLDOWN_SEC") or "8",
+        "MPB_MANAGED_ADAPTERS": existing.get("MPB_MANAGED_ADAPTERS") or "1",
     }
 
     if not args.non_interactive:
@@ -139,9 +147,12 @@ def main() -> int:
         cfg["DASHBOARD_NETWORK_POLICY"] = _prompt("Network Policy (lan | localhost | tailscale | any)", cfg["DASHBOARD_NETWORK_POLICY"])
         cfg["DASHBOARD_USERNAME"] = _prompt("Username Web Login", cfg["DASHBOARD_USERNAME"])
         cfg["DASHBOARD_PASSWORD"] = _prompt("Password Web Login", cfg["DASHBOARD_PASSWORD"], secret=bool(existing.get("DASHBOARD_PASSWORD")))
-        cfg["DISCORD_TOKEN"] = _prompt("Discord Bot Token (kosongkan jika hanya pakai Web/PWA)", cfg["DISCORD_TOKEN"], secret=True)
+        cfg["DISCORD_TOKEN"] = _prompt("Discord Bot Token (opsional, bisa diatur di Web Dashboard)", cfg["DISCORD_TOKEN"], secret=True)
         if cfg["DISCORD_TOKEN"]:
             cfg["DISCORD_OWNER_ID"] = _prompt("Discord Owner User ID (angka)", cfg["DISCORD_OWNER_ID"])
+        cfg["TELEGRAM_BOT_TOKEN"] = _prompt("Telegram Bot Token (opsional, bisa diatur di Web Dashboard)", cfg["TELEGRAM_BOT_TOKEN"], secret=True)
+        if cfg["TELEGRAM_BOT_TOKEN"]:
+            cfg["TELEGRAM_OWNER_ID"] = _prompt("Telegram Owner User ID (angka)", cfg["TELEGRAM_OWNER_ID"])
 
     if not cfg["GOOGLE_REDIRECT_URI"]:
         host_disp = "127.0.0.1" if cfg["CORE_HOST"] == "0.0.0.0" else cfg["CORE_HOST"]

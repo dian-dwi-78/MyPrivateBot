@@ -12,6 +12,7 @@ client_secret*.json
 *.lock
 data/
 backups/
+user_custom/
 
 # Virtual Environments & Caches
 venv/

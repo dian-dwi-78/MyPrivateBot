@@ -17,15 +17,17 @@ TOOL_DIRECTIVE_PROMPT = """
 [MANDATORY AGENTIC TOOL-USE DIRECTIVE]
 Kamu memiliki akses LANGSUNG ke sistem nyata milik Owner melalui Function Calling Tools resmi:
 - Google Calendar: `calendar_list_events` (R0), `calendar_create_event` (R2/R3), `calendar_delete_event` (R3)
-- Gmail: `gmail_search_messages` (R1), `gmail_read_message` (R1), `gmail_create_draft` (R2)
+- Gmail: `gmail_search_messages` (R1), `gmail_read_message` (R1), `gmail_create_draft` (R2), `gmail_send_email` (R2 — preview & approval sebelum kirim langsung!), `gmail_revise_pending_email` (R0 — koreksi draf sebelum disetujui)
+- Finance: `finance_get_summary` (R1), `finance_budget_status` (R1), `finance_record_transaction` (R2 — catat transaksi/transfer dari obrolan)
 - Todo & Project: `todo_list` (R0), `todo_add` (R2), `todo_complete` (R2)
 - Reminder & System: `reminders_list` (R0), `reminders_create` (R2), `reminders_delete` (R3), `system_get_status` (R0)
 - IoT & MQTT: `iot_read_sensors` (R0), `iot_publish_command` (R2/R3)
 
 ATURAN MUTLAK EKSEKUSI TOOL:
-1. JIKA Owner meminta cek jadwal, buat jadwal rapat, cari/baca email, buat draft email, kelola todo/reminder, atau cek/kontrol sensor IoT: KAMU WAJIB MEMANGGIL FUNCTION TOOL YANG SESUAI!
-2. DILARANG KERAS menjawab bahwa kamu "belum terhubung" atau "tidak punya akses" sebelum memanggil tool-nya terlebih dahulu!
-3. DILARANG KERAS memberikan contoh skrip Python/REST API/JSON dummy ketika Owner menyuruhmu melakukan aksi (seperti menjadwalkan rapat atau membuat draft email). Panggil tool aslinya secara langsung!
+1. JIKA Owner meminta cek jadwal, buat jadwal rapat, cari/baca/kirim/balas email, catat/cek keuangan, kelola todo/reminder, atau cek/kontrol sensor IoT: KAMU WAJIB MEMANGGIL FUNCTION TOOL YANG SESUAI!
+2. SAAT Owner menyuruh KIRIM atau BALAS email langsung: panggil `gmail_send_email` (R2), lalu WAJIB tampilkan **Preview Email lengkap** (Kepada, CC jika ada, Subjek, dan Isi Lengkap) di balasanmu dan persilakan Owner mengoreksi (jika dikoreksi, panggil `gmail_revise_pending_email`) atau menekan tombol **Setujui / Approve**!
+3. DILARANG KERAS menjawab bahwa kamu "belum terhubung" atau "tidak punya akses" sebelum memanggil tool-nya terlebih dahulu!
+4. DILARANG KERAS memberikan contoh skrip Python/REST API/JSON dummy ketika Owner menyuruhmu melakukan aksi. Panggil tool aslinya secara langsung!
 """
 
 # ==========================================
@@ -298,7 +300,8 @@ async def _execute_function_calls(
                 "tool_name": t_name,
                 "risk_level": policy.risk_level,
                 "code_summary": code_summary,
-                "payload_hash": p_hash
+                "payload_hash": p_hash,
+                "args": canonical_dict,
             })
             tool_response_parts.append(
                 types.Part.from_function_response(

@@ -17,7 +17,11 @@ from core.config import (
 )
 from core.persona import DEFAULT_OWNER_PROMPT, REMINDER_CANNED, IDLE_CANNED
 from core.llm import llm_provider, cut_to_sentence, strip_mode_tag, get_system_metrics
-from core.google_workspace import fetch_today_calendar_events_and_active_focus, count_unread_emails
+from core.google_workspace import (
+    fetch_today_calendar_events_and_active_focus,
+    count_unread_emails,
+    fetch_unread_primary_emails,
+)
 from core.schedule_engine import ScheduleRule, compute_next_occurrences
 
 busy_state: Dict[str, Any] = {
@@ -521,6 +525,84 @@ async def proactive_tick():
 
     if now_wib.minute % 30 == 0:
         await check_jealousy()
+        await check_unread_important_emails()
+        await check_finance_recurring_and_budgets()
+
+
+async def check_unread_important_emails():
+    """Notifies Owner once per unread primary email that asks for action or looks important."""
+    if await is_sleeping():
+        return
+    try:
+        emails = await fetch_unread_primary_emails(max_results=5)
+        if not emails:
+            return
+        raw_seen = await db.get_state("seen_triage_email_ids", "[]")
+        try:
+            seen_ids = json.loads(raw_seen or "[]")
+            if not isinstance(seen_ids, list):
+                seen_ids = []
+        except Exception:
+            seen_ids = []
+
+        new_alerts = []
+        urgent_kw = ("urgent", "penting", "tagihan", "invoice", "deadline", "batas", "payment", "peringatan", "error")
+        for em in emails:
+            eid = em.get("id")
+            if not eid or eid in seen_ids:
+                continue
+            seen_ids.append(eid)
+            subj_low = (em.get("subject") or "").lower()
+            sum_low = (em.get("summary") or "").lower()
+            if em.get("ada_permintaan_aksi") or any(k in subj_low or k in sum_low for k in urgent_kw):
+                new_alerts.append(em)
+
+        await db.set_state("seen_triage_email_ids", json.dumps(seen_ids[-60:]))
+        if not new_alerts:
+            return
+
+        platform, target_id = await get_owner_active_target()
+        lines = ["**📬 Email Penting Masuk (Triage):**"]
+        for em in new_alerts[:3]:
+            inj = " *(⚠️ terdeteksi teks mencurigakan)*" if em.get("indikasi_injeksi") else ""
+            lines.append(f"• **{em['subject']}** *(dari {em['from']})*{inj}\n  {em['summary']}")
+        lines.append("\nBalas di chat jika ingin saya buatkan preview balasan untuk dikirim.")
+        await db.enqueue_outbox(platform=platform, target_id=target_id, content="\n".join(lines))
+    except Exception:
+        traceback.print_exc()
+
+
+async def check_finance_recurring_and_budgets():
+    """Processes due monthly recurring transactions and alerts if budgets cross warning threshold."""
+    try:
+        from core.config import FEATURE_FINANCE
+        if not FEATURE_FINANCE:
+            return
+        import core.finance_engine as fin
+        processed = await fin.run_due_recurring_bills()
+        if processed:
+            platform, target_id = await get_owner_active_target()
+            lines = ["**💳 Tagihan / Transaksi Berulang Jatuh Tempo:**"]
+            for item in processed:
+                rec = item["rec"]
+                status_txt = "Otomatis dicatat ke ledger" if item.get("auto_posted") else "Menunggu pencatatan manual"
+                lines.append(f"• **{rec['title']}** ({fin.format_idr(int(rec['amount_idr']))}) — {status_txt}")
+            await db.enqueue_outbox(platform=platform, target_id=target_id, content="\n".join(lines))
+
+        now_local = datetime.datetime.now(LOCAL_TZ)
+        today_key = now_local.strftime("%Y-%m-%d")
+        budgets = await fin.list_budgets_with_usage("ini")
+        alerts = [b for b in budgets if b["status"] in ("warn", "over")]
+        if alerts and await db.get_state("fin_budget_alert_day", "") != today_key:
+            await db.set_state("fin_budget_alert_day", today_key)
+            platform, target_id = await get_owner_active_target()
+            lines = ["**⚠️ Peringatan Budget Keuangan Bulan Ini:**"]
+            for b in alerts[:5]:
+                tag = "MELEBIHI BATAS" if b["status"] == "over" else f"Mencapai {b['used_pct']}%"
+                lines.append(f"• **{b['category_name']}**: {b['spent_formatted']} / {b['limit_formatted']} (*{tag}*)")
+            await db.enqueue_outbox(platform=platform, target_id=target_id, content="\n".join(lines))
+    except Exception:
+        traceback.print_exc()
 
 async def start_scheduler():
     await load_busy_state()

@@ -6,7 +6,7 @@ import hashlib
 import datetime
 import aiosqlite
 from typing import Optional, List, Tuple, Dict, Any
-from core.config import DB_PATH, GLOBAL_OWNER_ID, DISCORD_OWNER_ID
+from core.config import DB_PATH, GLOBAL_OWNER_ID, DISCORD_OWNER_ID, TELEGRAM_OWNER_ID
 
 def utc_now_str() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -502,6 +502,149 @@ async def init_db():
                 INSERT OR IGNORE INTO principals (platform, external_id, global_owner_id, trust_level, verified_at)
                 VALUES ('discord', ?, ?, 'owner', ?)
             ''', (str(DISCORD_OWNER_ID), GLOBAL_OWNER_ID, now))
+
+        if TELEGRAM_OWNER_ID:
+            await conn.execute('''
+                INSERT OR IGNORE INTO principals (platform, external_id, global_owner_id, trust_level, verified_at)
+                VALUES ('telegram', ?, ?, 'owner', ?)
+            ''', (str(TELEGRAM_OWNER_ID), GLOBAL_OWNER_ID, now))
+
+        # Finance Append-Only Ledger, Budgets, Recurring & Goals
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_accounts (
+                account_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                name                 TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                type                 TEXT NOT NULL DEFAULT 'cash' CHECK(type IN ('cash', 'bank', 'ewallet', 'other')),
+                opening_balance_idr  INTEGER NOT NULL DEFAULT 0,
+                is_default           INTEGER NOT NULL DEFAULT 0,
+                low_balance_warn_idr INTEGER,
+                created_at           TEXT NOT NULL,
+                archived_at          TEXT
+            )
+        """)
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_categories (
+                category_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                kind        TEXT NOT NULL DEFAULT 'expense' CHECK(kind IN ('income', 'expense', 'both')),
+                sort_order  INTEGER NOT NULL DEFAULT 0,
+                created_at  TEXT NOT NULL,
+                archived_at TEXT
+            )
+        """)
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_transactions (
+                txn_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts              TEXT NOT NULL,
+                kind            TEXT NOT NULL CHECK(kind IN ('income', 'expense', 'transfer', 'reversal', 'adjustment')),
+                amount_idr      INTEGER NOT NULL CHECK(amount_idr > 0),
+                account_id      INTEGER NOT NULL,
+                to_account_id   INTEGER,
+                category_id     INTEGER,
+                note            TEXT DEFAULT '',
+                source          TEXT NOT NULL CHECK(source IN ('command', 'web', 'recurring', 'bill')),
+                source_ref      TEXT NOT NULL,
+                reverses_txn_id INTEGER UNIQUE,
+                UNIQUE(source, source_ref),
+                FOREIGN KEY(account_id) REFERENCES fin_accounts(account_id),
+                FOREIGN KEY(to_account_id) REFERENCES fin_accounts(account_id),
+                FOREIGN KEY(category_id) REFERENCES fin_categories(category_id),
+                FOREIGN KEY(reverses_txn_id) REFERENCES fin_transactions(txn_id)
+            )
+        """)
+
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_fin_txn_ts ON fin_transactions(ts)")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_fin_txn_acc_ts ON fin_transactions(account_id, ts)")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_fin_txn_cat_ts ON fin_transactions(category_id, ts)")
+
+        await conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_fin_txn_no_update
+            BEFORE UPDATE ON fin_transactions
+            BEGIN
+                SELECT RAISE(ABORT, 'SI-13 Violation: fin_transactions ledger is strictly append-only (UPDATE forbidden)');
+            END;
+        """)
+
+        await conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_fin_txn_no_delete
+            BEFORE DELETE ON fin_transactions
+            BEGIN
+                SELECT RAISE(ABORT, 'SI-13 Violation: fin_transactions ledger is strictly append-only (DELETE forbidden)');
+            END;
+        """)
+
+        now_fin = utc_now_str()
+        async with conn.execute("SELECT COUNT(*) as c FROM fin_accounts") as cur:
+            if (await cur.fetchone())["c"] == 0:
+                await conn.execute(
+                    "INSERT INTO fin_accounts (name, type, opening_balance_idr, is_default, created_at) VALUES ('Tunai', 'cash', 0, 1, ?)",
+                    (now_fin,)
+                )
+
+        seed_fin_categories = [
+            ("Gaji", "income", 1),
+            ("Uang Saku", "income", 2),
+            ("Lainnya", "both", 99),
+            ("Makan", "expense", 10),
+            ("Transport", "expense", 20),
+            ("Tagihan", "expense", 30),
+            ("Belanja", "expense", 40),
+            ("Hiburan", "expense", 50),
+        ]
+        for c_name, c_kind, c_ord in seed_fin_categories:
+            await conn.execute(
+                "INSERT OR IGNORE INTO fin_categories (name, kind, sort_order, created_at) VALUES (?, ?, ?, ?)",
+                (c_name, c_kind, c_ord, now_fin)
+            )
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_budgets (
+                budget_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                category_id       INTEGER NOT NULL UNIQUE,
+                monthly_limit_idr INTEGER NOT NULL CHECK(monthly_limit_idr > 0),
+                warn_pct          INTEGER NOT NULL DEFAULT 80,
+                created_at        TEXT NOT NULL,
+                updated_at        TEXT NOT NULL,
+                FOREIGN KEY(category_id) REFERENCES fin_categories(category_id)
+            )
+        """)
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_recurring (
+                rec_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                title          TEXT NOT NULL,
+                kind           TEXT NOT NULL DEFAULT 'expense' CHECK(kind IN ('income', 'expense', 'transfer')),
+                amount_idr     INTEGER NOT NULL CHECK(amount_idr > 0),
+                account_id     INTEGER NOT NULL,
+                to_account_id  INTEGER,
+                category_id    INTEGER,
+                day_of_month   INTEGER NOT NULL DEFAULT 1 CHECK(day_of_month >= 1 AND day_of_month <= 31),
+                last_run_ym    TEXT DEFAULT '',
+                auto_post      INTEGER NOT NULL DEFAULT 1,
+                enabled        INTEGER NOT NULL DEFAULT 1,
+                note           TEXT DEFAULT '',
+                created_at     TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES fin_accounts(account_id),
+                FOREIGN KEY(to_account_id) REFERENCES fin_accounts(account_id),
+                FOREIGN KEY(category_id) REFERENCES fin_categories(category_id)
+            )
+        """)
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS fin_goals (
+                goal_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                name         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                target_idr   INTEGER NOT NULL CHECK(target_idr > 0),
+                current_idr  INTEGER NOT NULL DEFAULT 0 CHECK(current_idr >= 0),
+                account_id   INTEGER,
+                deadline     TEXT DEFAULT '',
+                status       TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed')),
+                created_at   TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES fin_accounts(account_id)
+            )
+        """)
 
         await conn.execute('''
             INSERT OR IGNORE INTO mqtt_config (id, broker_host, broker_port, username, password_enc, client_id, keepalive, use_tls, enabled, updated_at)
@@ -2132,14 +2275,48 @@ async def list_approvals(status: Optional[str] = "pending", limit: int = 30) -> 
 
         if status:
             async with conn.execute('''
-                SELECT * FROM approvals WHERE status=? ORDER BY expires_at ASC LIMIT ?
+                SELECT a.*, tc.args_json
+                FROM approvals a
+                LEFT JOIN tool_calls tc ON a.call_id = tc.call_id
+                WHERE a.status=? ORDER BY a.expires_at ASC LIMIT ?
             ''', (status, limit)) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
         else:
             async with conn.execute('''
-                SELECT * FROM approvals ORDER BY expires_at DESC LIMIT ?
+                SELECT a.*, tc.args_json
+                FROM approvals a
+                LEFT JOIN tool_calls tc ON a.call_id = tc.call_id
+                ORDER BY a.expires_at DESC LIMIT ?
             ''', (limit,)) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
+    finally:
+        await conn.close()
+
+async def update_pending_approval_args(
+    approval_id: str,
+    args_dict: Dict[str, Any],
+    payload_hash: str,
+    code_summary: str,
+) -> bool:
+    """Revises pending approval arguments (e.g., Email draft correction) before Owner decision."""
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            "SELECT call_id FROM approvals WHERE approval_id=? AND status='pending'",
+            (approval_id.strip(),)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return False
+        call_id = row["call_id"]
+        args_json = json.dumps(args_dict, ensure_ascii=False, sort_keys=True)
+        await conn.execute("UPDATE tool_calls SET args_json=? WHERE call_id=?", (args_json, call_id))
+        await conn.execute(
+            "UPDATE approvals SET payload_hash=?, code_summary=? WHERE approval_id=? AND status='pending'",
+            (payload_hash, code_summary, approval_id.strip())
+        )
+        await conn.commit()
+        return True
     finally:
         await conn.close()
 

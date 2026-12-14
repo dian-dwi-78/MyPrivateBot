@@ -102,10 +102,49 @@ def sync_env_preserving_existing(
     return added_keys
 
 
+def ensure_user_custom_dir() -> str:
+    """Ensures git-ignored user_custom/ exists with a starter custom.css if not present."""
+    custom_dir = os.path.join(BASE_DIR, "user_custom")
+    os.makedirs(custom_dir, exist_ok=True)
+    css_path = os.path.join(custom_dir, "custom.css")
+    if not os.path.isfile(css_path):
+        with open(css_path, "w", encoding="utf-8") as f:
+            f.write(
+                "/* Personal UI CSS overrides preserved across updates.\n"
+                " * Examples:\n"
+                " * :root { --accent: #8b5cf6; --accent-hover: #7c3aed; }\n"
+                " */\n"
+            )
+    return custom_dir
+
+
+def _has_tracked_git_changes() -> bool:
+    res = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=BASE_DIR,
+        capture_output=True,
+        text=True,
+    )
+    return bool(res.returncode == 0 and res.stdout.strip())
+
+
 def run_git_pull() -> bool:
     if not os.path.isdir(os.path.join(BASE_DIR, ".git")):
         print("[UPDATE] Not a git checkout; skipping git pull.")
         return True
+
+    stashed = False
+    if _has_tracked_git_changes():
+        print("[UPDATE] Stashing local tracked code customizations before pull...")
+        st_res = subprocess.run(
+            ["git", "stash", "push", "-m", "mpb-auto-update"],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+        )
+        if st_res.returncode == 0 and "No local changes" not in (st_res.stdout + st_res.stderr):
+            stashed = True
+
     res = subprocess.run(
         ["git", "pull", "--ff-only"],
         cwd=BASE_DIR,
@@ -116,8 +155,24 @@ def run_git_pull() -> bool:
         print(res.stdout.strip())
     if res.returncode != 0:
         print(f"[ERROR] git pull --ff-only failed:\n{res.stderr.strip()}")
-        print("Pastikan tidak ada konflik pada file kode ter-track (data .env & .db Anda tetap aman).")
+        if stashed:
+            print("[UPDATE] Restoring local stash after pull failure...")
+            subprocess.run(["git", "stash", "pop"], cwd=BASE_DIR)
+        print("Pastikan tidak ada konflik pada file kode ter-track (data .env, .db, & user_custom/ Anda tetap aman).")
         return False
+
+    if stashed:
+        print("[UPDATE] Re-applying local tracked customizations from stash...")
+        pop_res = subprocess.run(
+            ["git", "stash", "pop"],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+        )
+        if pop_res.returncode != 0:
+            print("[WARN] Beberapa kustomisasi kode berkonflik saat re-apply; perubahan Anda aman di `git stash list`.")
+            if pop_res.stderr.strip():
+                print(pop_res.stderr.strip())
     return True
 
 
@@ -141,6 +196,7 @@ def run_post_pull_tasks(skip_pip: bool = False) -> int:
                 print("[WARN] Dependency install returned non-zero status; continuing schema check.")
 
     sync_env_preserving_existing()
+    ensure_user_custom_dir()
 
     import core.database as db
     asyncio.run(db.init_db())

@@ -28,6 +28,7 @@ os.environ.setdefault("OWNER_NAME", "TestOwner")
 os.environ.setdefault("COMMAND_PREFIX", "!")
 os.environ.setdefault("GLOBAL_OWNER_ID", "owner_test_01")
 os.environ.setdefault("DISCORD_OWNER_ID", "111222333444555666")
+os.environ.setdefault("TELEGRAM_OWNER_ID", "777888999")
 os.environ.setdefault("GEMINI_API_KEY", "test_dummy_gemini_key")
 os.environ.setdefault("ADAPTER_SERVICE_TOKEN", "test_adapter_token_" + secrets.token_hex(8))
 os.environ.setdefault("ADAPTER_SHARED_SECRET", secrets.token_hex(32))
@@ -104,9 +105,9 @@ async def run_core_tests():
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://127.0.0.1:8000", timeout=20.0
             ) as client:
-                # 2. Legacy Desktop/Finance routes removed + PWA routes live
+                # 2. Legacy Desktop route removed, /v1/finance/summary auth-protected & PWA routes live
                 assert (await client.post("/v1/desktop/pair", json={})).status_code == 404
-                assert (await client.get("/v1/finance/summary")).status_code == 404
+                assert (await client.get("/v1/finance/summary")).status_code == 401
                 assert (await client.post("/v1/%20outbox/poll")).status_code == 404
 
                 r_meta = await client.get("/v1/dashboard/meta")
@@ -413,8 +414,134 @@ async def run_core_tests():
                 assert desktop_app._classify_line("ClientError: 403 PERMISSION_DENIED") == "ERROR"
                 print("[PASS] 11. Safe .env Sync & Desktop Runner Helpers Verified")
 
+                # 12. Telegram Owner Principal & Deterministic Commands
+                b_tg_help = json.dumps({
+                    "platform": "telegram",
+                    "external_id": "777888999",
+                    "channel_id": "777888999",
+                    "message_id": f"tg_help_{time.time()}",
+                    "text": f"{PREFIX}help",
+                    "is_dm": True,
+                    "is_mentioned": True,
+                }).encode("utf-8")
+                r_tg_help = await client.post("/v1/chat", content=b_tg_help, headers=sign_hmac(b_tg_help))
+                assert r_tg_help.status_code == 200 and f"{PREFIX}money" in r_tg_help.json()["text"]
+                print("[PASS] 12. Telegram Owner Principal & Command Routing Verified")
+
+                # 13. Web Bot Settings API (TOTP Guard + Temp .env Upsert) & /user-custom.css
+                import core.api.dashboard_routes as dash_routes
+                import core.config as core_cfg
+                orig_env_path = dash_routes.ENV_PATH
+                tmp_bot_env = os.path.join(tmp_dir, "bot_settings.env")
+                with open(tmp_bot_env, "w", encoding="utf-8") as f:
+                    f.write("BOT_NAME=MyPrivateBot\nPREFIX=!\n")
+                dash_routes.ENV_PATH = tmp_bot_env
+                core_cfg.ENV_PATH = tmp_bot_env
+                try:
+                    r_bget = await client.get("/v1/dashboard/settings/bots", headers=csrf_headers)
+                    assert r_bget.status_code == 200 and "runtime" in r_bget.json()
+
+                    r_bad_totp = await client.post("/v1/dashboard/settings/bots", headers=csrf_headers, json={
+                        "totp_code": "000000",
+                        "telegram_bot_token": "999999:dummy-tg-token",
+                        "restart_adapters": False,
+                    })
+                    assert r_bad_totp.status_code == 403
+
+                    r_good_totp = await client.post("/v1/dashboard/settings/bots", headers=csrf_headers, json={
+                        "totp_code": generate_totp_code(DASHBOARD_TOTP_SECRET),
+                        "telegram_bot_token": "999999:dummy-tg-token-abc123",
+                        "telegram_owner_id": "555666777",
+                        "restart_adapters": False,
+                    })
+                    assert r_good_totp.status_code == 200
+                    assert "TELEGRAM_BOT_TOKEN" in r_good_totp.json()["changed_keys"]
+                    env_written = open(tmp_bot_env, "r", encoding="utf-8").read()
+                    assert "TELEGRAM_BOT_TOKEN=999999:dummy-tg-token-abc123" in env_written
+                finally:
+                    dash_routes.ENV_PATH = orig_env_path
+                    core_cfg.ENV_PATH = orig_env_path
+
+                r_css = await client.get("/user-custom.css")
+                assert r_css.status_code == 200 and "text/css" in r_css.headers.get("content-type", "")
+                print("[PASS] 13. Web Bot Settings TOTP API & /user-custom.css Verified")
+
+                # 14. Email Preview Edit & Approval Flow
+                t_em = await db.create_agent_task("Send email draft", "web", "owner_dashboard", status="awaiting_approval")
+                em_args = {
+                    "to_email": "alice@example.com",
+                    "subject": "Initial Subject",
+                    "body_text": "Initial email body content.",
+                }
+                _, c_em, h_em, sum_em = registry.validate_and_canonicalize("gmail_send_email", em_args)
+                _, apr_em = await db.create_tool_call_and_approval(
+                    task_id=t_em, tool_name="gmail_send_email", risk_level="R2",
+                    args_dict=c_em, payload_hash=h_em, code_summary=sum_em,
+                    requested_via="web_dashboard", requires_approval=True,
+                )
+                r_edit = await client.post(f"/v1/dashboard/approvals/{apr_em}/edit", headers=csrf_headers, json={
+                    "subject": "Updated Subject",
+                    "body_text": "Corrected email body before sending.",
+                })
+                assert r_edit.status_code == 200 and r_edit.json()["args"]["subject"] == "Updated Subject"
+                new_hash = r_edit.json()["payload_hash"]
+                assert new_hash != h_em
+                await client.post(f"/v1/dashboard/approvals/{apr_em}/decision", headers=csrf_headers, json={
+                    "decision": "reject",
+                    "payload_hash": new_hash,
+                })
+                print("[PASS] 14. Email Draft Preview & Edit Revision Verified")
+
+                # 15. Pro Finance API & SI-16 Guard
+                r_si16 = await client.get("/v1/finance/summary", headers={**csrf_headers, **sign_hmac(b"")})
+                assert r_si16.status_code == 403
+
+                r_facc = await client.post("/v1/finance/accounts", headers=csrf_headers, json={
+                    "action": "save", "name": "TestBank", "type": "bank", "opening_balance_raw": "1000000"
+                })
+                assert r_facc.status_code == 200
+                acc_id = r_facc.json()["account"]["account_id"]
+
+                r_fsum0 = await client.get("/v1/finance/summary", headers=csrf_headers)
+                assert r_fsum0.status_code == 200
+                exp_cat = next(c for c in r_fsum0.json()["categories"] if c["kind"] in ("expense", "both"))
+
+                r_ftx = await client.post("/v1/finance/transactions", headers=csrf_headers, json={
+                    "kind": "expense", "amount_raw": "50000", "account_id": acc_id,
+                    "category_id": exp_cat["category_id"], "note": "Lunch test"
+                })
+                assert r_ftx.status_code == 200
+
+                r_fbud = await client.post("/v1/finance/budgets", headers=csrf_headers, json={
+                    "category_id": exp_cat["category_id"], "monthly_limit_raw": "500000"
+                })
+                assert r_fbud.status_code == 200
+
+                r_frec = await client.post("/v1/finance/recurring", headers=csrf_headers, json={
+                    "title": "Internet", "kind": "expense", "amount_raw": "300000",
+                    "account_id": acc_id, "category_id": exp_cat["category_id"], "day_of_month": 5
+                })
+                assert r_frec.status_code == 200
+
+                r_fgoal = await client.post("/v1/finance/goals", headers=csrf_headers, json={
+                    "name": "Emergency Fund", "target_raw": "5000000", "current_raw": "1000000"
+                })
+                assert r_fgoal.status_code == 200
+
+                r_flist = await client.get("/v1/finance/transactions?q=Lunch", headers=csrf_headers)
+                assert r_flist.status_code == 200 and len(r_flist.json()["transactions"]) >= 1
+
+                r_csv_no = await client.get("/v1/finance/export.csv", headers=csrf_headers)
+                assert r_csv_no.status_code == 403
+                r_csv_ok = await client.get(
+                    "/v1/finance/export.csv",
+                    headers={**csrf_headers, "X-TOTP-Code": generate_totp_code(DASHBOARD_TOTP_SECRET)},
+                )
+                assert r_csv_ok.status_code == 200 and "Lunch test" in r_csv_ok.text
+                print("[PASS] 15. Pro Finance API, SI-16 Guard, Budgets/Goals/CSV Verified")
+
             print("=====================================================================")
-            print("   ALL 11 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
+            print("   ALL 15 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path

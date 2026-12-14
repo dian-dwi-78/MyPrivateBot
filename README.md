@@ -1,95 +1,229 @@
 # MyPrivateBot
 
-Personal, privacy-first AI assistant with a self-hosted **Web Control Plane**, installable **PWA Focus Chat (`/chat`)**, **Multi-Persona Editor**, **Long-Term Memory (SQLite + FTS5)**, **Natural-Language Schedules**, **Google Workspace (Gmail & Calendar)**, **MQTT IoT Control**, and an optional **Discord Bot** adapter.
+Personal, privacy-first AI assistant featuring a self-hosted **Web Control Plane**, installable **PWA Focus Chat (`/chat`)**, **Multi-Persona Editor**, **Long-Term Memory (SQLite + FTS5)**, **Pro Finance Append-Only Ledger**, **Natural-Language Schedules**, **Google Workspace (Gmail Triage/Preview/Send & Calendar)**, **MQTT IoT Control**, and optional **Discord** & **Telegram** bot adapters.
 
-Designed to run natively on **Windows 10/11**, **Linux**, and **Raspberry Pi** with zero personal data baked into the repository.
-
----
-
-## Features
-
-- **Web Control Plane (`/`) & PWA Focus Chat (`/chat`)**:
-  - Full admin dashboard with session cookies, CSRF protection, and RFC 6238 6-digit TOTP step-up auth for sensitive actions.
-  - Install `/chat` as a standalone desktop app in Windows Edge/Chrome (`Install app`) and bind a global hotkey via PowerToys/AutoHotkey as a lightweight sidebar replacement.
-- **Multi-Persona & Stranger Guard**:
-  - Edit built-in personas (`assistant`, `coach`, `engineer`), create new characters, or import/export persona JSON files.
-  - Toggleable **Stranger Mode (Canned vs Context-Aware LLM)** in **Status & Kontrol** — keeps unknown users strictly isolated from owner memory and tools.
-- **Memory & Tool Execution**:
-  - Local SQLite + FTS5 semantic/episodic/procedural memory with background extraction and candidate approval.
-  - Risk-tiered tool policy (`R0`–`R3`) covering schedules/reminders, todo backlog, Google Calendar/Gmail, and MQTT IoT devices.
-- **Cross-Platform Ready**:
-  - Automatic `WindowsSelectorEventLoopPolicy` for `aiomqtt` on Windows, dual `msvcrt`/`fcntl` instance locking, configurable IANA timezones (`tzdata`), and configurable network policy (`lan`, `localhost`, `tailscale`, `any`).
+Built from the ground up to run natively on **Windows 10/11**, **Linux / Raspberry Pi** (`systemd` or `PM2`), and **VPS (`Docker` + Caddy/Nginx)** with zero personal data baked into the repository and **non-destructive updates** that preserve your `.env`, SQLite database, and CSS overrides.
 
 ---
 
-## Quick Start (Windows 10/11)
+## Key Features
+
+- **Web Control Plane (`/`) & Installable PWA Focus Chat (`/chat`)**
+  - Session-authenticated dashboard with CSRF headers and RFC 6238 **6-digit TOTP step-up verification** for sensitive actions (revoking OAuth, toggling tools, exporting financial CSV, rotating bot tokens, unlocking kill switch).
+  - Manage Discord/Telegram bot tokens, Owner IDs, Gemini API key, branding, and adapter processes (**Start / Stop / Restart**) directly from the Web UI.
+- **Multi-Model Gemini with Automatic Fallback**
+  - Configurable primary model (`gemini-3.5-flash-lite` by default) with automatic retry/fallback across candidate models (`gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.0-flash`) on quota (`429`) or availability (`404`/`503`) errors.
+- **Multi-Persona & Stranger Isolation**
+  - Built-in presets (`assistant`, `coach`, `engineer`), full JSON import/export, and per-persona conversation histories sharing unified owner memory.
+  - Toggleable **Stranger Mode (Canned vs Context-Aware LLM)** keeps unverified users strictly isolated from owner memory and tools.
+- **Daily Productivity (Google Workspace + Schedules v2 + Todos)**
+  - Google OAuth 2.0 + PKCE for **Gmail & Calendar**.
+  - **Inbox Triage**, **Draft Creation**, and **Draft Preview & Revision (`gmail_send_email`)** so you can inspect and edit recipients, subject, and body before approving delivery.
+  - Natural-language recurring schedules (`setiap hari jam 08:00 ...`) with snooze/done acknowledgements and proactive reminders.
+- **Pro Finance (Append-Only Integer Ledger)**
+  - Isolated from LLM memory (`SI-12`) with strict integer arithmetic (`SI-15`), `fin_accounts`, `fin_categories`, `fin_transactions` (SQLite triggers blocking mutation/deletion), `fin_budgets`, `fin_recurring`, `fin_goals`, 6-month trend & category donut charts, privacy blur toggle, and TOTP-protected CSV export.
+- **MQTT IoT Control**
+  - Dynamic MQTT broker settings (encrypted credentials via AES-GCM), sensor subscriptions, risk-tiered actuator publishing, and quick chat commands (`!send <device> <payload>`).
+- **Safe Non-Destructive Updates & Customizations**
+  - Automatic hot SQLite backup (`backups/`), auto-stash & re-apply of tracked code customizations around `git pull --ff-only`, non-destructive `.env` key merging, and git-ignored `user_custom/custom.css` loaded automatically by `/` and `/chat`.
+
+---
+
+## Project Structure
+
+```text
+MyPrivateBot/
+├── adapters/
+│   ├── discord_bot/         # Optional Discord adapter (HMAC-authenticated)
+│   └── telegram_bot/        # Optional Telegram adapter (python-telegram-bot + HMAC)
+├── core/
+│   ├── api/                 # FastAPI routes (/v1/*, /v1/dashboard/*, /v1/finance/*)
+│   ├── adapter_manager.py   # In-core supervisor for Discord & Telegram (MPB_MANAGED_ADAPTERS=1)
+│   ├── agent.py             # Tool-calling planner, risk gates (R0-R3) & approval workflow
+│   ├── config.py            # Env config, multi-model catalog, .env key upserter
+│   ├── database.py          # SQLite + FTS5 schema, append-only finance tables, migrations
+│   ├── finance_engine.py    # Pure integer ledger math, budgets, recurring bills, goals, CSV
+│   ├── google_workspace.py  # OAuth2 PKCE, Gmail read/draft/send, Google Calendar
+│   ├── llm.py               # Gemini client + auto-fallback + hardware telemetry
+│   ├── memory_worker.py     # Async background memory extraction
+│   ├── mqtt_service.py      # Dynamic MQTT client manager
+│   ├── schedule_engine.py   # Natural-language schedule parser & recurrence engine
+│   ├── scheduler.py         # Background reminders, morning briefing, email & finance checks
+│   ├── security.py          # HMAC signing, AES-GCM token crypto, CSRF, TOTP, network policy
+│   └── tools.py             # Declarative R0-R3 tool registry
+├── deploy/
+│   ├── Caddyfile.example    # HTTPS reverse proxy example (Caddy)
+│   ├── Dockerfile           # Container image for VPS hosting
+│   ├── docker-compose.yml   # Persistent volumes for .env, data/, backups/, logs/, user_custom/
+│   ├── ecosystem.config.cjs # PM2 config (Core + Discord + Telegram)
+│   ├── nginx.conf.example   # Reverse proxy example (Nginx)
+│   ├── setup_linux.sh       # Ubuntu/Debian VPS & Raspberry Pi systemd setup
+│   └── update_linux.sh      # Safe updater + systemd/PM2 restart
+├── scripts/
+│   ├── create_shortcut.py   # Windows Desktop shortcut generator
+│   ├── setup.py             # Cross-platform interactive setup wizard
+│   ├── test_core.py         # Automated verification suite
+│   └── update.py            # Cross-platform non-destructive updater
+├── web/
+│   ├── index.html           # Web Control Plane SPA (Light/Dark SaaS UI)
+│   ├── chat.html            # Standalone PWA Focus Chat UI
+│   ├── icon.svg
+│   └── manifest.json
+├── desktop_app.py           # Windows/Desktop tray launcher + Live Log viewer GUI
+├── run.py                   # CLI launcher (Core + in-core managed adapters)
+├── setup_windows.bat        # One-click Windows setup wrapper
+├── setup_windows.ps1        # Windows PowerShell installer
+├── start_windows.bat        # Windows background tray launcher
+└── update_windows.bat       # Windows non-destructive updater wrapper
+```
+
+---
+
+## Quick Start: Windows 10 / 11
 
 1. **Clone the repository**:
    ```powershell
-   git clone <your-repo-url> MyPrivateBot
+   git clone https://github.com/dian-dwi-78/MyPrivateBot.git
    cd MyPrivateBot
    ```
-2. **Run setup** (double-click **`setup_windows.bat`** in File Explorer, or run from PowerShell):
+2. **Run initial setup** (double-click **`setup_windows.bat`** in File Explorer, or run in PowerShell):
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup_windows.ps1
    ```
-   The wizard creates `.venv`, installs dependencies (including the Windows tray & live-log desktop app), generates strong random encryption/HMAC/TOTP secrets, configures your Gemini API key & optional Discord token, initializes SQLite, and creates a Desktop shortcut.
+   The wizard creates `.venv`, installs dependencies (including tray & desktop log GUI support), generates encryption/HMAC/TOTP secrets, configures your Gemini API key and optional Discord/Telegram tokens, initializes SQLite, and creates a Desktop shortcut.
 3. **Start MyPrivateBot**:
-   Double-click your **Desktop shortcut** (`MyPrivateBot` / your configured `BOT_NAME`) or **`start_windows.bat`** to run in the background with a System Tray icon, live error/log viewer GUI, and automatic browser launch.
-4. Open `http://127.0.0.1:8000/` for the Web Control Plane, or `http://127.0.0.1:8000/chat` for Focus Chat.
+   Double-click your **Desktop shortcut** or **`start_windows.bat`** to start in the background with a System Tray icon and Live Log & Error window.
+4. Open:
+   - **Web Control Plane**: `http://127.0.0.1:8000/`
+   - **PWA Focus Chat**: `http://127.0.0.1:8000/chat`
 
-### Updating Without Losing Config or Database
-Run **`update_windows.bat`** (Windows) or **`./deploy/update_linux.sh`** (Linux/Pi):
-- Automatically creates a timestamped hot SQLite backup in `backups/`
-- Pulls repository updates via `git pull --ff-only`
-- Preserves your `.env` and appends only new default keys from `.env.example`
-- Runs idempotent SQLite migrations without resetting existing records
-
-### Multi-Model Gemini & Live Logs
-- Default primary model: `gemini-3.5-flash-lite` with automatic fallback (`gemini-2.5-flash-lite, gemini-2.5-flash, gemini-2.0-flash`) on quota (`429`) or availability (`404`/`503`) errors.
-- Switch active models anytime via the top header dropdown, **Models & Google**, Focus Chat (`/chat`), or `!model <model_id>`.
-- Inspect live server/API errors in **Live Logs & Audit** in the Web UI or from **Live Logs & Errors** in the Windows tray menu.
-
-### Tip: Windows App-Window Hotkey (Sidebar Alternative)
+### Tip: Windows App-Window Hotkey (Sidebar Replacement)
 1. Open `http://127.0.0.1:8000/chat` in Microsoft Edge or Chrome.
 2. Click **Apps -> Install this site as an app**.
-3. Optionally map a shortcut (e.g. `Win + Alt + A`) using Windows PowerToys Shortcut/App launcher or AutoHotkey to open/focus the installed window anytime.
+3. Bind a global shortcut (e.g., `Win + Alt + A`) via **Windows PowerToys** or **AutoHotkey** to focus/launch the chat window anytime.
 
 ---
 
-## Quick Start (Linux / Raspberry Pi)
+## Quick Start: Linux, Raspberry Pi & VPS
 
+### Option A: Systemd Services (Ubuntu/Debian VPS & Raspberry Pi)
 ```bash
-git clone <your-repo-url> MyPrivateBot
+git clone https://github.com/dian-dwi-78/MyPrivateBot.git
 cd MyPrivateBot
+chmod +x deploy/setup_linux.sh deploy/update_linux.sh
+./deploy/setup_linux.sh
+```
+This configures:
+- `myprivatebot-core.service` (sets `MPB_MANAGED_ADAPTERS=0` so `systemd` owns each process cleanly)
+- `myprivatebot-discord.service` (auto-enabled when `DISCORD_TOKEN` is set)
+- `myprivatebot-telegram.service` (auto-enabled when `TELEGRAM_BOT_TOKEN` is set)
+
+View live logs:
+```bash
+sudo journalctl -u myprivatebot-core -f
+sudo journalctl -u myprivatebot-discord -f
+sudo journalctl -u myprivatebot-telegram -f
+```
+
+### Option B: Docker Compose (VPS Hosting)
+```bash
+git clone https://github.com/dian-dwi-78/MyPrivateBot.git
+cd MyPrivateBot
+cp .env.example .env
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python scripts/setup.py
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+Persistent data is mounted from `.env`, `data/`, `backups/`, `logs/`, and `user_custom/`.
+When hosting behind HTTPS on a domain, set `DASHBOARD_NETWORK_POLICY=any` in `.env` and configure **`deploy/Caddyfile.example`** or **`deploy/nginx.conf.example`**.
+
+### Option C: PM2 Process Manager (VPS / Raspberry Pi)
+```bash
+pm2 start deploy/ecosystem.config.cjs
+pm2 save
+```
+
+### Option D: Manual Run (Any OS)
+```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/setup.py
 .venv/bin/python run.py
 ```
 
-For headless systemd services on Linux/Pi:
-```bash
-chmod +x deploy/setup_linux.sh
-./deploy/setup_linux.sh
+---
+
+## Configuring Discord & Telegram Bots from Web UI
+
+You do **not** have to configure Discord or Telegram during initial setup—you can enable, rotate, or clear them anytime from the browser:
+1. Open the Web Control Plane (`/`) -> **Bots, Models & Google**.
+2. Under **Bot Tokens & Adapter Control (Discord & Telegram)**:
+   - Enter **Discord Bot Token** / **Discord Owner User ID** and/or **Telegram Bot Token** (`@BotFather`) / **Telegram Numeric Owner ID** (`@userinfobot`).
+   - Optionally update **Gemini API Key**, **Bot Name**, **Command Prefix**, or **Timezone** (`BOT_TIMEZONE`).
+3. Click **Simpan Pengaturan & Restart Bot (TOTP)** and enter your 6-digit Authenticator code.
+4. When running with `MPB_MANAGED_ADAPTERS=1` (`run.py`, `desktop_app.py`, or Docker), use **Start / Restart / Stop** buttons per adapter directly from the dashboard. Under external supervisors (`systemd` or `PM2`), restart the matching service after saving tokens.
+
+---
+
+## Updating Safely Without Losing Data or Customizations
+
+Run **`update_windows.bat`** (Windows) or **`./deploy/update_linux.sh`** (Linux / Raspberry Pi / VPS):
+1. Creates a timestamped hot SQLite backup in `backups/pre_update_<timestamp>.db`.
+2. Stashes any local edits you made to tracked files (`git stash push`), pulls upstream updates (`git pull --ff-only`), and re-applies your local edits (`git stash pop`).
+3. Merges only missing new keys from `.env.example` into `.env` without modifying existing values.
+4. Leaves your database (`*.db` / `data/`), `backups/`, and `user_custom/` untouched, creating a starter `user_custom/custom.css` if absent.
+5. Runs idempotent `db.init_db()` schema migrations and (on Linux) restarts active `systemd` or `PM2` services.
+
+### Persistent CSS Customization (`user_custom/custom.css`)
+Place custom themes, colors, background gradients, or typography rules inside `user_custom/custom.css`. It is git-ignored and served automatically at `/user-custom.css` by both `/` and `/chat`:
+```css
+:root {
+  --accent: #8b5cf6;
+  --accent-hover: #7c3aed;
+}
 ```
 
 ---
 
-## Customization
+## Deterministic Chat Commands (`PREFIX`, default `!`)
 
-- **Branding & Owner Identity**: Configure `BOT_NAME`, `OWNER_NAME`, `COMMAND_PREFIX`, and `BOT_TIMEZONE` in `.env` (or re-run `python scripts/setup.py`).
-- **Personas**: Edit prompts, reminders, busy replies, and stranger replies directly in **Web Control Plane -> Personas**, or export/import `.json` files.
-- **Network Access**: Set `DASHBOARD_NETWORK_POLICY` in `.env`:
-  - `lan` *(default)*: Allows localhost, private LAN (`192.168.x.x`, `10.x.x.x`), and Tailscale.
-  - `localhost`: Restricts Web UI to `127.0.0.1` only.
-  - `tailscale`: Restricts Web UI to localhost + Tailscale VPN.
-  - `any`: Allows all IPs (use behind HTTPS reverse proxy; auth + TOTP still enforced).
+Usable in **Web Chat**, **Focus Chat (`/chat`)**, **Discord**, and **Telegram** (by verified owner):
+- `!help` — Show available commands
+- `!status` / `!stats` — System CPU, RAM, uptime, kill switch, and active persona
+- `!persona [slug]` — View active persona or switch (`assistant`, `coach`, `engineer`, or custom)
+- `!model [model_id]` — View or switch active Gemini model at runtime
+- `!money [period]` — Show account balances and monthly financial summary
+- `!income <amount> [@account] [note]` — Record income to the integer ledger
+- `!expense <amount> [@account] [note]` — Record expense to the integer ledger
+- `!transfer <amount> <@from> <@to> [note]` — Transfer between accounts
+- `!todo [title]` — List or add backlog tasks
+- `!send <device_name> <payload>` — Publish command to a registered MQTT actuator topic
+- `!pair` / `!claim <code>` — Pair a new Discord/Telegram account as verified owner
 
 ---
 
-## Running Tests
+## Security & Network Policies
 
+Set `DASHBOARD_NETWORK_POLICY` in `.env` based on how you host the Web Control Plane:
+- `lan` *(default)*: Allows `127.0.0.1`, private LAN subnets (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`), and Tailscale (`100.64.0.0/10`).
+- `localhost`: Restricts dashboard routes to loopback (`127.0.0.1` / `::1`) only.
+- `tailscale`: Restricts dashboard routes to loopback + Tailscale CGNAT IPs.
+- `any`: Permits remote access behind an HTTPS reverse proxy (`Caddy` / `Nginx`); login, CSRF, and TOTP step-up remain strictly enforced.
+
+Adapter-to-core requests require valid `X-Service-Token`, `X-Timestamp`, `X-Nonce`, and HMAC-SHA256 `X-Signature`. Adapter tokens are strictly rejected on `/v1/finance/*` (`SI-16` isolation).
+
+---
+
+## Verification & Tests
+
+Run the automated test suite anytime:
 ```bash
 python scripts/test_core.py
 ```
+This validates cross-platform locking, network policies, identity & pairing, tool approvals, FTS5 memory, personas, stranger guard, schedules v2, MQTT commands, multi-model fallback, Telegram owner routing, Web Bot Settings TOTP API, email draft preview/edit, Pro Finance ledger/analytics/CSV, and non-destructive `.env` syncing.
+
+---
+
+## License
+
+[MIT License](LICENSE)

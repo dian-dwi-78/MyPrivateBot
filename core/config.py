@@ -1,12 +1,51 @@
 import os
 import datetime
+import re
 import subprocess
+from typing import Dict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
-load_dotenv()
-
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENV_PATH = os.path.join(BASE_DIR, ".env")
+load_dotenv(ENV_PATH)
+
+
+def upsert_env_keys(updates: Dict[str, str], env_path: str = ENV_PATH) -> None:
+    """Updates or appends KEY=VALUE pairs in .env while preserving comments and unrelated keys."""
+    clean_updates: Dict[str, str] = {}
+    for k, v in updates.items():
+        key = re.sub(r"[^A-Za-z0-9_]", "", str(k).strip())
+        if not key:
+            continue
+        val = str(v if v is not None else "").replace("\r", " ").replace("\n", " ").strip()
+        clean_updates[key] = val
+
+    existing_lines: list[str] = []
+    if os.path.isfile(env_path):
+        with open(env_path, "r", encoding="utf-8", errors="replace") as f:
+            existing_lines = f.read().splitlines()
+
+    seen = set()
+    out_lines: list[str] = []
+    for line in existing_lines:
+        m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+        if m and m.group(1) in clean_updates:
+            key = m.group(1)
+            out_lines.append(f"{key}={clean_updates[key]}")
+            seen.add(key)
+        else:
+            out_lines.append(line)
+
+    for key, val in clean_updates.items():
+        if key not in seen:
+            out_lines.append(f"{key}={val}")
+
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out_lines) + "\n")
+
+    for key, val in clean_updates.items():
+        os.environ[key] = val
 
 
 def get_build() -> str:
@@ -27,9 +66,11 @@ BOT_NAME = os.getenv("BOT_NAME", "MyPrivateBot").strip() or "MyPrivateBot"
 OWNER_NAME = os.getenv("OWNER_NAME", "Owner").strip() or "Owner"
 GLOBAL_OWNER_ID = os.getenv("GLOBAL_OWNER_ID", "owner_default").strip() or "owner_default"
 DISCORD_OWNER_ID = os.getenv("DISCORD_OWNER_ID", "").strip()
+TELEGRAM_OWNER_ID = os.getenv("TELEGRAM_OWNER_ID", "").strip()
 
 # Credentials & Security
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODELS = [
@@ -144,6 +185,8 @@ GOOGLE_ALLOWED_SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
 ]
 
-# Agent Configuration
+# Agent & Feature Configuration
 AGENT_MAX_STEPS = 5
 FEATURE_SCHEDULE_V2 = os.getenv("FEATURE_SCHEDULE_V2", "1") == "1"
+FEATURE_FINANCE = os.getenv("FEATURE_FINANCE", "1") == "1"
+MPB_MANAGED_ADAPTERS = os.getenv("MPB_MANAGED_ADAPTERS", "0") == "1"

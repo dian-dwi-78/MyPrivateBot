@@ -1,0 +1,10 @@
+# Example Caddyfile for hosting MyPrivateBot on a VPS with automatic HTTPS.
+# Set DASHBOARD_NETWORK_POLICY=any (or tailscale) in .env when running behind a reverse proxy.
+
+bot.example.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

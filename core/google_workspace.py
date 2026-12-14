@@ -196,6 +196,106 @@ async def create_gmail_draft(to_email: str, subject: str, body_text: str) -> str
         draft_id = res.json().get("id", "unknown")
     return f"Draft email ke '{to_email}' dengan subjek '{subject}' berhasil disimpan di folder Drafts Gmail (ID: {draft_id})."
 
+
+async def send_gmail_message(
+    to_email: str,
+    subject: str,
+    body_text: str,
+    cc: Optional[str] = None,
+    reply_to_message_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+) -> str:
+    """Sends an email directly through the Owner's Gmail account after explicit approval."""
+    token = await get_valid_access_token()
+    msg = EmailMessage()
+    msg["To"] = to_email.strip()
+    if cc and cc.strip():
+        msg["Cc"] = cc.strip()
+    msg["Subject"] = subject.strip()
+    if reply_to_message_id and reply_to_message_id.strip():
+        ref_id = reply_to_message_id.strip()
+        msg["In-Reply-To"] = ref_id
+        msg["References"] = ref_id
+    msg.set_content(body_text)
+
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+    payload: Dict[str, Any] = {"raw": raw_b64}
+    if thread_id and thread_id.strip():
+        payload["threadId"] = thread_id.strip()
+
+    async with httpx.AsyncClient(timeout=18.0) as client:
+        res = await client.post(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+        )
+        if res.status_code == 403 and "insufficient" in res.text.lower():
+            raise RuntimeError(
+                "Izin OAuth Gmail belum mencakup pengiriman langsung. "
+                "Silakan hubungkan ulang akun Google di Web Dashboard."
+            )
+        if res.status_code not in (200, 201):
+            raise RuntimeError(f"Gagal mengirim email Gmail: HTTP {res.status_code} {res.text[:300]}")
+        data = res.json()
+        msg_id = data.get("id", "unknown")
+        thr_id = data.get("threadId", "")
+    return (
+        f"Email berhasil dikirim langsung ke '{to_email.strip()}' "
+        f"(Subjek: '{subject.strip()}', Message ID: {msg_id}"
+        + (f", Thread: {thr_id}" if thr_id else "")
+        + ")."
+    )
+
+
+async def fetch_unread_primary_emails(max_results: int = 5) -> List[Dict[str, Any]]:
+    """Fetches unread primary inbox emails and returns isolated sanitized summaries."""
+    integ = await db.get_integration_token("google")
+    if not integ:
+        return []
+    token = await get_valid_access_token()
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        res = await client.get(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"q": "is:unread category:primary -from:me", "maxResults": max(1, min(max_results, 10))},
+        )
+        if res.status_code != 200:
+            return []
+        msgs = res.json().get("messages", []) or []
+        results: List[Dict[str, Any]] = []
+        for m in msgs:
+            mid = m.get("id")
+            if not mid:
+                continue
+            r_msg = await client.get(
+                f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{mid}",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"format": "metadata", "metadataHeaders": ["From", "Subject", "Message-ID", "Date"]},
+            )
+            if r_msg.status_code != 200:
+                continue
+            mdata = r_msg.json()
+            headers_list = (mdata.get("payload", {}) or {}).get("headers", []) or []
+            hdr_map = {h.get("name", "").lower(): h.get("value", "") for h in headers_list}
+            snippet = mdata.get("snippet", "")
+            summary = await run_isolated_email_reader(
+                sender=hdr_map.get("from", "Unknown"),
+                subject=hdr_map.get("subject", "(Tanpa Subjek)"),
+                raw_body=snippet,
+                use_llm=True,
+            )
+            results.append({
+                "id": mid,
+                "thread_id": mdata.get("threadId", ""),
+                "message_id_header": hdr_map.get("message-id", ""),
+                "from": summary.pengirim,
+                "subject": summary.subjek,
+                "summary": summary.ringkasan,
+                "ada_permintaan_aksi": summary.ada_permintaan_aksi,
+                "indikasi_injeksi": summary.indikasi_injeksi,
+            })
+        return results
+
 async def fetch_today_calendar_events_and_active_focus() -> Tuple[List[str], Optional[Tuple[str, datetime.datetime]]]:
     """
     Fetches today's Google Calendar events for Morning Briefing and checks if any
