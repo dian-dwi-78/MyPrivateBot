@@ -88,6 +88,7 @@ class YunoPushService : Service() {
 
     private suspend fun streamLoop() {
         val prefs = PrefsStore(applicationContext)
+        var reconnectDelayMs = 5_000L
         while (serviceScope.isActive && prefs.ssePushEnabled) {
             val baseUrl = prefs.serverUrl
             val token = prefs.bearerToken
@@ -96,6 +97,7 @@ class YunoPushService : Service() {
                 continue
             }
             var conn: HttpURLConnection? = null
+            var connectedThisAttempt = false
             try {
                 conn = (URL("$baseUrl/v1/mobile/events/stream").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -105,6 +107,8 @@ class YunoPushService : Service() {
                     setRequestProperty("Authorization", "Bearer $token")
                 }
                 if (conn.responseCode in 200..299) {
+                    connectedThisAttempt = true
+                    reconnectDelayMs = 5_000L
                     val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
                     while (serviceScope.isActive && prefs.ssePushEnabled) {
                         val line = reader.readLine() ?: break
@@ -114,10 +118,14 @@ class YunoPushService : Service() {
                         }
                     }
                 } else {
-                    delay(10_000L)
+                    delay(reconnectDelayMs)
+                    reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(60_000L)
                 }
             } catch (_: Throwable) {
-                delay(6_000L)
+                delay(if (connectedThisAttempt) 5_000L else reconnectDelayMs)
+                if (!connectedThisAttempt) {
+                    reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(60_000L)
+                }
             } finally {
                 runCatching { conn?.disconnect() }
             }
@@ -140,7 +148,7 @@ class YunoPushService : Service() {
                 }
                 refreshWidgetState(baseUrl, token)
             }
-            "email_urgent", "finance_alert", "outbox" -> {
+            "email_urgent", "finance_alert", "outbox", "system_health" -> {
                 if (body.isNotBlank() && PrefsStore(applicationContext).markOutboxShownIfNew(outboxId)) {
                     if (isPopup) {
                         YunoAlerts.showReminderNotification(applicationContext, rid, title, body)

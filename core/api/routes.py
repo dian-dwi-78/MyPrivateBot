@@ -34,7 +34,8 @@ from core.llm import (
 )
 from core.scheduler import (
     busy_state, is_sleeping, set_sleeping, parse_time_input,
-    format_local, utc_from_str, utc_to_str, trigger_morning_executive_briefing
+    format_local, utc_from_str, utc_to_str, trigger_morning_executive_briefing,
+    record_adapter_heartbeat,
 )
 from core.agent import run_owner_agent_turn, stream_owner_agent_turn, process_approval_decision
 from core.memory_worker import wake_memory_worker
@@ -908,6 +909,7 @@ async def adapter_approval_decision_endpoint(approval_id: str, req: AdapterAppro
 @router.post("/outbox/poll", dependencies=[Depends(verify_service_auth)])
 @router.get("/outbox/poll", dependencies=[Depends(verify_service_auth)])
 async def poll_outbox_endpoint(platform: str = "discord", limit: int = 10):
+    record_adapter_heartbeat(platform)
     items = await db.fetch_and_mark_outbox(platform=platform, limit=limit)
     return {"items": items, "messages": items}
 

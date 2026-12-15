@@ -944,6 +944,7 @@
           <div class="card-header">
             <h2>Percakapan Langsung (Memori &amp; Tools Aktif)</h2>
             <div class="row">
+              <button id="btn-chat-restore" class="icon-btn hidden">Pulihkan Riwayat</button>
               <button id="btn-chat-clear" class="icon-btn">Bersihkan Layar</button>
             </div>
           </div>
@@ -1436,6 +1437,23 @@
               </div>
             </div>
             <div id="proactive-form-err" style="color: var(--danger); font-size: 0.84rem; margin-top: 8px;"></div>
+          </div>
+
+          <div id="proactive-quiet-bar" class="fin-panel" style="margin-bottom: 12px; padding: 12px;">
+            <div class="row" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <div style="font-weight: 600; font-size: 0.9rem;">Jam Tenang (Quiet Hours Check-in AI)</div>
+                <div style="font-size: 0.78rem; color: var(--muted);">Tunda check-in otomatis pada rentang jam istirahat atau saat Mode Tidur aktif.</div>
+              </div>
+              <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap;">
+                <label class="row" style="gap: 5px; font-size: 0.84rem; margin: 0;"><input id="proactive-quiet-enabled" type="checkbox" /> Aktifkan</label>
+                <input id="proactive-quiet-start" type="time" value="23:00" style="width: auto;" />
+                <span style="color: var(--muted);">s/d</span>
+                <input id="proactive-quiet-end" type="time" value="06:00" style="width: auto;" />
+                <label class="row" style="gap: 5px; font-size: 0.84rem; margin: 0;"><input id="proactive-quiet-sleep" type="checkbox" checked /> Ikuti Mode Tidur</label>
+                <button id="btn-proactive-quiet-save" class="icon-btn">Simpan Jam Tenang</button>
+              </div>
+            </div>
           </div>
 
           <div id="proactive-rules-status" style="font-size: 0.84rem; color: var(--muted); margin-bottom: 8px;"></div>
@@ -2468,7 +2486,17 @@
         webChatPersonaSlug = (d.active_persona && d.active_persona.slug) || "assistant";
         const latest = Number(d.latest_msg_id || 0);
         if (latest > webChatLatestMsgId) webChatLatestMsgId = latest;
-        const hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + webChatPersonaSlug) || "0");
+        let hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + webChatPersonaSlug) || "0");
+        try {
+          const wmRes = await api("/chat/clear-watermark");
+          const wms = (wmRes && wmRes.watermarks) || {};
+          hideBefore = Object.prototype.hasOwnProperty.call(wms, webChatPersonaSlug)
+            ? Number(wms[webChatPersonaSlug] || 0)
+            : 0;
+          localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, String(hideBefore));
+        } catch (_) {}
+        const restoreBtn = document.getElementById("btn-chat-restore");
+        if (restoreBtn) restoreBtn.classList.toggle("hidden", hideBefore <= 0);
         box.replaceChildren();
         (d.messages || [])
           .filter(m => !m.id || Number(m.id) > hideBefore)
@@ -2476,12 +2504,25 @@
       } catch (e) {}
     }
 
-    document.getElementById("btn-chat-clear").onclick = () => {
+    document.getElementById("btn-chat-restore").onclick = async () => {
+      localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, "0");
+      try {
+        await api("/chat/clear-watermark", "POST", { persona_slug: webChatPersonaSlug, clear_before_id: 0 });
+      } catch (_) {}
+      await loadWebChatHistory();
+    };
+
+    document.getElementById("btn-chat-clear").onclick = async () => {
       if (!confirm("Bersihkan tampilan riwayat chat ini? Memori dan data di database tetap aman.")) return;
       if (webChatLatestMsgId > 0) {
         localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, String(webChatLatestMsgId));
+        try {
+          await api("/chat/clear-watermark", "POST", { persona_slug: webChatPersonaSlug, clear_before_id: webChatLatestMsgId });
+        } catch (_) {}
       }
       document.getElementById("chat-box").replaceChildren();
+      const restoreBtn = document.getElementById("btn-chat-restore");
+      if (restoreBtn && webChatLatestMsgId > 0) restoreBtn.classList.remove("hidden");
     };
 
     async function sendChatMessage() {
@@ -3982,6 +4023,16 @@
       tbody.replaceChildren();
       try {
         const data = await api("/proactive-rules");
+        if (data.settings) {
+          const qEn = document.getElementById("proactive-quiet-enabled");
+          const qSt = document.getElementById("proactive-quiet-start");
+          const qEnT = document.getElementById("proactive-quiet-end");
+          const qSlp = document.getElementById("proactive-quiet-sleep");
+          if (qEn) qEn.checked = !!data.settings.quiet_enabled;
+          if (qSt && data.settings.quiet_start) qSt.value = data.settings.quiet_start;
+          if (qEnT && data.settings.quiet_end) qEnT.value = data.settings.quiet_end;
+          if (qSlp) qSlp.checked = data.settings.respect_sleep_mode !== false;
+        }
         const rules = data.rules || [];
         if (rules.length === 0) {
           const tr = document.createElement("tr");
@@ -4290,6 +4341,24 @@
     }
     const _btnPRefresh = document.getElementById("btn-proactive-refresh");
     if (_btnPRefresh) _btnPRefresh.onclick = loadProactiveRules;
+
+    const _btnPQuietSave = document.getElementById("btn-proactive-quiet-save");
+    if (_btnPQuietSave) {
+      _btnPQuietSave.onclick = async () => {
+        const statusEl = document.getElementById("proactive-rules-status");
+        try {
+          await api("/proactive-settings", "POST", {
+            quiet_enabled: document.getElementById("proactive-quiet-enabled").checked,
+            quiet_start: document.getElementById("proactive-quiet-start").value || "23:00",
+            quiet_end: document.getElementById("proactive-quiet-end").value || "06:00",
+            respect_sleep_mode: document.getElementById("proactive-quiet-sleep").checked,
+          });
+          if (statusEl) statusEl.textContent = "Pengaturan Jam Tenang berhasil disimpan.";
+        } catch (err) {
+          if (statusEl) statusEl.textContent = "Gagal simpan Jam Tenang: " + (err.message || "Error");
+        }
+      };
+    }
 
     const _btnPSave = document.getElementById("btn-proactive-save");
     if (_btnPSave) {

@@ -132,6 +132,7 @@
         <select id="sel-model" class="hidden" title="Switch Gemini model"></select>
         <select id="sel-persona" class="hidden" title="Switch active persona"></select>
         <button id="btn-theme" type="button" title="Toggle Light / Dark mode">Dark</button>
+        <button id="btn-restore-chat" type="button" class="hidden" title="Tampilkan kembali riwayat tersembunyi">Pulihkan</button>
         <button id="btn-clear-chat" type="button" title="Bersihkan tampilan chat saja">Bersihkan</button>
         <a href="/" style="text-decoration: none;"><button type="button">Control Plane</button></a>
       </div>
@@ -329,7 +330,17 @@
 
       const box = document.getElementById("chat-scroll");
       box.replaceChildren();
-      const hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + pwaPersonaSlug) || "0");
+      let hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + pwaPersonaSlug) || "0");
+      try {
+        const wmRes = await api("/chat/clear-watermark");
+        const wms = (wmRes && wmRes.watermarks) || {};
+        hideBefore = Object.prototype.hasOwnProperty.call(wms, pwaPersonaSlug)
+          ? Number(wms[pwaPersonaSlug] || 0)
+          : 0;
+        localStorage.setItem("mpb_web_chat_hide_" + pwaPersonaSlug, String(hideBefore));
+      } catch (_) {}
+      const restoreBtn = document.getElementById("btn-restore-chat");
+      if (restoreBtn) restoreBtn.classList.toggle("hidden", hideBefore <= 0);
       const msgs = (hist.messages || []).filter(m => !m.id || Number(m.id) > hideBefore);
       if (msgs.length === 0) {
         appendFormattedMessage("assistant", `Halo! ${activePersonaName} siap membantu.`);
@@ -338,13 +349,26 @@
       }
     }
 
-    document.getElementById("btn-clear-chat").onclick = () => {
+    document.getElementById("btn-restore-chat").onclick = async () => {
+      localStorage.setItem("mpb_web_chat_hide_" + pwaPersonaSlug, "0");
+      try {
+        await api("/chat/clear-watermark", "POST", { persona_slug: pwaPersonaSlug, clear_before_id: 0 });
+      } catch (_) {}
+      await loadChatContext();
+    };
+
+    document.getElementById("btn-clear-chat").onclick = async () => {
       if (!confirm("Bersihkan tampilan riwayat chat ini? Database dan memori tetap tersimpan.")) return;
       if (pwaLatestMsgId > 0) {
         localStorage.setItem("mpb_web_chat_hide_" + pwaPersonaSlug, String(pwaLatestMsgId));
+        try {
+          await api("/chat/clear-watermark", "POST", { persona_slug: pwaPersonaSlug, clear_before_id: pwaLatestMsgId });
+        } catch (_) {}
       }
       const box = document.getElementById("chat-scroll");
       box.replaceChildren();
+      const restoreBtn = document.getElementById("btn-restore-chat");
+      if (restoreBtn && pwaLatestMsgId > 0) restoreBtn.classList.remove("hidden");
       appendFormattedMessage("assistant", `Tampilan dibersihkan. ${activePersonaName} siap membantu.`);
     };
 

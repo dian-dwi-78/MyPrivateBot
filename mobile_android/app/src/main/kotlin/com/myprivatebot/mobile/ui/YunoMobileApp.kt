@@ -131,6 +131,7 @@ import com.myprivatebot.mobile.data.NotifItem
 import com.myprivatebot.mobile.data.PersonaOption
 import com.myprivatebot.mobile.data.PrefsStore
 import com.myprivatebot.mobile.data.ProactiveRuleItem
+import com.myprivatebot.mobile.data.ProactiveSettingsData
 import com.myprivatebot.mobile.data.PushConfigData
 import com.myprivatebot.mobile.data.TodoItem
 import com.myprivatebot.mobile.data.YunoApiClient
@@ -363,6 +364,8 @@ fun YunoMobileApp(
     var financeData by remember { mutableStateOf<FinanceSummaryData?>(null) }
     var agendaData by remember { mutableStateOf<AgendaData?>(null) }
     var proactiveRules by remember { mutableStateOf<List<ProactiveRuleItem>>(emptyList()) }
+    var proactiveSettings by remember { mutableStateOf(ProactiveSettingsData()) }
+    var hasHiddenChatHistory by remember { mutableStateOf(false) }
     var todosList by remember { mutableStateOf<List<TodoItem>>(emptyList()) }
     var pushConfig by remember { mutableStateOf<PushConfigData?>(null) }
     var isSending by remember { mutableStateOf(false) }
@@ -438,7 +441,15 @@ fun YunoMobileApp(
             if (remoteHist != null) {
                 val maxId = remoteHist.maxOfOrNull { it.id } ?: 0L
                 if (maxId > latestRemoteMsgId) latestRemoteMsgId = maxId
-                val clearBefore = prefs.getChatClearBeforeId(st.activePersonaSlug)
+                val remoteWms = runCatching { YunoApiClient.fetchClearWatermarks(u, t) }.getOrNull()
+                val clearBefore = if (remoteWms != null) {
+                    val rw = remoteWms[st.activePersonaSlug.lowercase()] ?: 0L
+                    prefs.setChatClearBeforeId(st.activePersonaSlug, rw)
+                    rw
+                } else {
+                    prefs.getChatClearBeforeId(st.activePersonaSlug)
+                }
+                hasHiddenChatHistory = clearBefore > 0L
                 val visible = remoteHist.filter { it.id <= 0L || it.id > clearBefore }
                 chatMessages = visible
                 prefs.saveChatHistory(visible)
@@ -449,6 +460,7 @@ fun YunoMobileApp(
             financeData = runCatching { YunoApiClient.fetchFinanceSummary(u, t) }.getOrNull()
             agendaData = runCatching { YunoApiClient.fetchAgenda(u, t) }.getOrNull()
             proactiveRules = runCatching { YunoApiClient.fetchProactiveRules(u, t) }.getOrDefault(proactiveRules)
+            proactiveSettings = runCatching { YunoApiClient.fetchProactiveSettings(u, t) }.getOrDefault(proactiveSettings)
             todosList = runCatching { YunoApiClient.fetchTodos(u, t, true) }.getOrDefault(todosList)
             pushConfig = runCatching { YunoApiClient.fetchPushConfig(u, t) }.getOrNull()
             ReminderAlarmScheduler.syncAlarms(context, agendaData?.schedules ?: st.upcomingSchedules)
@@ -851,6 +863,7 @@ fun YunoMobileApp(
                     onSendQuickPrompt = { p -> sendComposerMessage(promptOverride = p) },
                     onSend = { sendComposerMessage() },
                     onOpenApprovals = { selectedTab = 2 },
+                    hasHiddenHistory = hasHiddenChatHistory,
                     onClearChatDisplay = {
                         val activeSlug = currentSt?.activePersonaSlug ?: prefs.getCachedWidgetState().activePersonaSlug
                         val maxSeenId = maxOf(
@@ -859,10 +872,24 @@ fun YunoMobileApp(
                         )
                         if (maxSeenId > 0L) {
                             prefs.setChatClearBeforeId(activeSlug, maxSeenId)
+                            hasHiddenChatHistory = true
+                            scope.launch {
+                                runCatching { YunoApiClient.setClearWatermark(prefs.serverUrl, prefs.bearerToken, activeSlug, maxSeenId) }
+                            }
                         }
                         chatMessages = emptyList()
                         prefs.saveChatHistory(emptyList())
                         statusBanner = "Tampilan chat dibersihkan (database & memori tetap aman)."
+                    },
+                    onRestoreChatDisplay = {
+                        val activeSlug = currentSt?.activePersonaSlug ?: prefs.getCachedWidgetState().activePersonaSlug
+                        prefs.setChatClearBeforeId(activeSlug, 0L)
+                        hasHiddenChatHistory = false
+                        scope.launch {
+                            runCatching { YunoApiClient.setClearWatermark(prefs.serverUrl, prefs.bearerToken, activeSlug, 0L) }
+                            syncAll()
+                            statusBanner = "Riwayat chat lama dipulihkan."
+                        }
                     },
                 )
 
@@ -925,6 +952,22 @@ fun YunoMobileApp(
                     finance = financeData,
                     agenda = agendaData,
                     proactiveRules = proactiveRules,
+                    proactiveSettings = proactiveSettings,
+                    onUpdateProactiveSettings = { qEn, qStart, qEnd, qSleep ->
+                        scope.launch {
+                            runCatching {
+                                proactiveSettings = YunoApiClient.updateProactiveSettings(
+                                    prefs.serverUrl,
+                                    prefs.bearerToken,
+                                    qEn,
+                                    qStart,
+                                    qEnd,
+                                    qSleep,
+                                )
+                                statusBanner = "Jam Tenang check-in AI tersimpan."
+                            }.onFailure { statusBanner = it.message ?: "Gagal simpan Jam Tenang" }
+                        }
+                    },
                     onAddTodo = { title, prio ->
                         scope.launch {
                             runCatching {
@@ -1422,7 +1465,9 @@ private fun ChatTab(
     onSendQuickPrompt: (String) -> Unit,
     onSend: () -> Unit,
     onOpenApprovals: () -> Unit,
+    hasHiddenHistory: Boolean,
     onClearChatDisplay: () -> Unit,
+    onRestoreChatDisplay: () -> Unit,
 ) {
     val pal = LocalYunoPalette.current
     var personaMenuOpen by remember { mutableStateOf(false) }
@@ -1484,6 +1529,13 @@ private fun ChatTab(
                     textColor = Color(0xFFF59E0B),
                     dotColor = Color(0xFFF59E0B),
                     onClick = onOpenApprovals,
+                )
+            }
+            if (hasHiddenHistory) {
+                CompactPillChip(
+                    label = "Pulihkan Riwayat",
+                    textColor = pal.accent,
+                    onClick = onRestoreChatDisplay,
                 )
             }
             if (messages.isNotEmpty()) {
@@ -2053,6 +2105,8 @@ private fun FinanceAndAgendaTab(
     finance: FinanceSummaryData?,
     agenda: AgendaData?,
     proactiveRules: List<ProactiveRuleItem>,
+    proactiveSettings: ProactiveSettingsData,
+    onUpdateProactiveSettings: (Boolean, String, String, Boolean) -> Unit,
     onAddTodo: (String, String) -> Unit,
     onToggleTodo: (Int, Boolean) -> Unit,
     onDeleteTodo: (Int) -> Unit,
@@ -2256,6 +2310,63 @@ private fun FinanceAndAgendaTab(
                         fontSize = 11.5.sp,
                         color = pal.textSecondary,
                     )
+                    run {
+                        var quietEnabled by remember(proactiveSettings) { mutableStateOf(proactiveSettings.quietEnabled) }
+                        var quietStart by remember(proactiveSettings) { mutableStateOf(proactiveSettings.quietStart) }
+                        var quietEnd by remember(proactiveSettings) { mutableStateOf(proactiveSettings.quietEnd) }
+                        var respectSleep by remember(proactiveSettings) { mutableStateOf(proactiveSettings.respectSleepMode) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(pal.cardAltBg, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Jam Tenang Otomatis", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textPrimary)
+                                    Text("Jeda check-in AI saat jam istirahat", fontSize = 11.sp, color = pal.textSecondary)
+                                }
+                                Switch(checked = quietEnabled, onCheckedChange = { quietEnabled = it })
+                            }
+                            if (quietEnabled) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = quietStart,
+                                        onValueChange = { quietStart = it },
+                                        label = { Text("Mulai") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = quietEnd,
+                                        onValueChange = { quietEnd = it },
+                                        label = { Text("Selesai") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Ikuti Mode Tidur Asisten", fontSize = 11.5.sp, color = pal.textSecondary)
+                                Switch(checked = respectSleep, onCheckedChange = { respectSleep = it })
+                            }
+                            OutlinedButton(
+                                onClick = { onUpdateProactiveSettings(quietEnabled, quietStart, quietEnd, respectSleep) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Simpan Pengaturan Jam Tenang", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
                     if (proactiveRules.isEmpty()) {
                         Text("Memuat aturan proaktif...", fontSize = 12.sp, color = pal.textSecondary)
                     } else {

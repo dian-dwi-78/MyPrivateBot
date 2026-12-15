@@ -109,6 +109,13 @@ data class ProactiveTestResult(
     val outboxId: Int,
 )
 
+data class ProactiveSettingsData(
+    val quietEnabled: Boolean = false,
+    val quietStart: String = "23:00",
+    val quietEnd: String = "06:00",
+    val respectSleepMode: Boolean = true,
+)
+
 data class FinAccountItem(
     val accountId: Int,
     val name: String,
@@ -811,5 +818,57 @@ object YunoApiClient {
 
     suspend fun deleteProactiveRule(baseUrl: String, token: String, ruleId: Int) {
         requestJson(baseUrl, "/v1/mobile/proactive-rules/$ruleId", "DELETE", token)
+    }
+
+    suspend fun fetchProactiveSettings(baseUrl: String, token: String): ProactiveSettingsData {
+        val o = requestJson(baseUrl, "/v1/mobile/proactive-settings", "GET", token)
+        return ProactiveSettingsData(
+            quietEnabled = o.optBoolean("quiet_enabled", false),
+            quietStart = o.optString("quiet_start", "23:00").ifBlank { "23:00" },
+            quietEnd = o.optString("quiet_end", "06:00").ifBlank { "06:00" },
+            respectSleepMode = o.optBoolean("respect_sleep_mode", true),
+        )
+    }
+
+    suspend fun updateProactiveSettings(
+        baseUrl: String,
+        token: String,
+        quietEnabled: Boolean,
+        quietStart: String,
+        quietEnd: String,
+        respectSleepMode: Boolean,
+    ): ProactiveSettingsData {
+        val payload = JSONObject()
+            .put("quiet_enabled", quietEnabled)
+            .put("quiet_start", quietStart.trim())
+            .put("quiet_end", quietEnd.trim())
+            .put("respect_sleep_mode", respectSleepMode)
+        val o = requestJson(baseUrl, "/v1/mobile/proactive-settings", "POST", token, payload)
+        return ProactiveSettingsData(
+            quietEnabled = o.optBoolean("quiet_enabled", quietEnabled),
+            quietStart = o.optString("quiet_start", quietStart).ifBlank { quietStart },
+            quietEnd = o.optString("quiet_end", quietEnd).ifBlank { quietEnd },
+            respectSleepMode = o.optBoolean("respect_sleep_mode", respectSleepMode),
+        )
+    }
+
+    suspend fun fetchClearWatermarks(baseUrl: String, token: String): Map<String, Long> {
+        val o = requestJson(baseUrl, "/v1/mobile/chat/clear-watermark", "GET", token)
+        val wms = o.optJSONObject("watermarks") ?: return emptyMap()
+        val out = mutableMapOf<String, Long>()
+        val keys = wms.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = wms.optLong(k, 0L)
+            if (v > 0L) out[k] = v
+        }
+        return out
+    }
+
+    suspend fun setClearWatermark(baseUrl: String, token: String, personaSlug: String, clearBeforeId: Long) {
+        val payload = JSONObject()
+            .put("persona_slug", personaSlug)
+            .put("clear_before_id", clearBeforeId)
+        requestJson(baseUrl, "/v1/mobile/chat/clear-watermark", "POST", token, payload)
     }
 }

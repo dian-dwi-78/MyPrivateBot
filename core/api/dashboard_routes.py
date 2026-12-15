@@ -1181,7 +1181,52 @@ class ProactiveRuleToggleWebRequest(BaseModel):
 
 @dashboard_router.get("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])
 async def api_list_proactive_rules():
-    return {"rules": await db.list_proactive_rules()}
+    return {
+        "rules": await db.list_proactive_rules(),
+        "settings": await db.get_proactive_settings(),
+    }
+
+
+class ProactiveSettingsWebRequest(BaseModel):
+    quiet_enabled: Optional[bool] = None
+    quiet_start: Optional[str] = None
+    quiet_end: Optional[str] = None
+    respect_sleep_mode: Optional[bool] = None
+
+
+@dashboard_router.get("/proactive-settings", dependencies=[Depends(verify_dashboard_session)])
+async def api_get_proactive_settings():
+    return {"status": "ok", **(await db.get_proactive_settings())}
+
+
+@dashboard_router.post("/proactive-settings", dependencies=[Depends(verify_dashboard_session)])
+async def api_update_proactive_settings(req: ProactiveSettingsWebRequest):
+    try:
+        cfg = await db.update_proactive_settings(
+            quiet_enabled=req.quiet_enabled,
+            quiet_start=req.quiet_start,
+            quiet_end=req.quiet_end,
+            respect_sleep_mode=req.respect_sleep_mode,
+        )
+        return {"status": "ok", **cfg}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+class ChatClearWatermarkWebRequest(BaseModel):
+    persona_slug: str = "assistant"
+    clear_before_id: int = 0
+
+
+@dashboard_router.get("/chat/clear-watermark", dependencies=[Depends(verify_dashboard_session)])
+async def api_get_chat_clear_watermark():
+    return {"status": "ok", "watermarks": await db.get_chat_clear_watermarks()}
+
+
+@dashboard_router.post("/chat/clear-watermark", dependencies=[Depends(verify_dashboard_session)])
+async def api_set_chat_clear_watermark(req: ChatClearWatermarkWebRequest):
+    wms = await db.set_chat_clear_watermark(req.persona_slug, req.clear_before_id)
+    return {"status": "ok", "watermarks": wms}
 
 
 @dashboard_router.post("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])

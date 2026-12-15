@@ -974,7 +974,58 @@ class MobileProactiveRuleToggleRequest(BaseModel):
 
 @mobile_router.get("/proactive-rules")
 async def mobile_list_proactive_rules(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
-    return {"rules": await db.list_proactive_rules()}
+    return {
+        "rules": await db.list_proactive_rules(),
+        "settings": await db.get_proactive_settings(),
+    }
+
+
+class MobileProactiveSettingsRequest(BaseModel):
+    quiet_enabled: Optional[bool] = None
+    quiet_start: Optional[str] = None
+    quiet_end: Optional[str] = None
+    respect_sleep_mode: Optional[bool] = None
+
+
+@mobile_router.get("/proactive-settings")
+async def mobile_get_proactive_settings(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    return {"status": "ok", **(await db.get_proactive_settings())}
+
+
+@mobile_router.post("/proactive-settings")
+async def mobile_update_proactive_settings(
+    req: MobileProactiveSettingsRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        cfg = await db.update_proactive_settings(
+            quiet_enabled=req.quiet_enabled,
+            quiet_start=req.quiet_start,
+            quiet_end=req.quiet_end,
+            respect_sleep_mode=req.respect_sleep_mode,
+        )
+        return {"status": "ok", **cfg}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+class MobileClearWatermarkRequest(BaseModel):
+    persona_slug: str = "assistant"
+    clear_before_id: int = 0
+
+
+@mobile_router.get("/chat/clear-watermark")
+async def mobile_get_chat_clear_watermark(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    return {"status": "ok", "watermarks": await db.get_chat_clear_watermarks()}
+
+
+@mobile_router.post("/chat/clear-watermark")
+async def mobile_set_chat_clear_watermark(
+    req: MobileClearWatermarkRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    wms = await db.set_chat_clear_watermark(req.persona_slug, req.clear_before_id)
+    return {"status": "ok", "watermarks": wms}
 
 
 @mobile_router.post("/proactive-rules")

@@ -365,6 +365,7 @@ class DesktopLogGUI:
         raw_body = str(notif.get("content") or "")
         body = re.sub(r"\*\*([^*]+)\*\*", r"\1", raw_body).replace("`", "").strip() or "Ada pengingat baru."
         rid = notif.get("reminder_id")
+        kind = str(notif.get("kind") or "")
 
         win = tk.Toplevel(self.root)
         self._popup_win = win
@@ -385,7 +386,12 @@ class DesktopLogGUI:
         tk.Label(hdr, text=title, bg="#0F172A", fg="#F1F5F9", font=("Segoe UI" if sys.platform == "win32" else "Sans", 11, "bold")).pack(side=tk.LEFT)
         tk.Button(hdr, text="✕", command=self._close_popup_card, bg="#1E293B", fg="#94A3B8", relief=tk.FLAT, padx=6).pack(side=tk.RIGHT)
 
-        sub = f"Pengingat #{rid}" if rid is not None else "Check-in Proaktif AI"
+        if rid is not None:
+            sub = f"Pengingat #{rid}"
+        elif kind == "system_health":
+            sub = "Peringatan Kesehatan Sistem"
+        else:
+            sub = "Check-in Proaktif AI"
         tk.Label(inner, text=sub, bg="#0F172A", fg="#22D3EE", font=("Segoe UI" if sys.platform == "win32" else "Sans", 9)).pack(anchor="w", pady=(2, 8))
 
         txt = tk.Text(inner, bg="#1E293B", fg="#E2E8F0", relief=tk.FLAT, wrap=tk.WORD, height=6, padx=10, pady=8)

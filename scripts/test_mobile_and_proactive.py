@@ -207,7 +207,44 @@ async def run_mobile_and_proactive_tests():
                 finally:
                     sched.llm_provider.generate = orig_gen
 
-                # 6. Token Revocation
+                # 6. Quiet Hours, Health Self-Alerts & Clear Watermark Sync
+                r_qs = await client.post("/v1/mobile/proactive-settings", headers=mob_headers, json={
+                    "quiet_enabled": True,
+                    "quiet_start": "06:30",
+                    "quiet_end": "07:30",
+                    "respect_sleep_mode": True,
+                })
+                assert r_qs.status_code == 200 and r_qs.json()["quiet_enabled"] is True
+                t_quiet = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
+                assert await sched.evaluate_proactive_rules_tick(t_quiet) == 0
+                r_qs_off = await client.post("/v1/dashboard/proactive-settings", headers=csrf_headers, json={"quiet_enabled": False})
+                assert r_qs_off.status_code == 200 and r_qs_off.json()["quiet_enabled"] is False
+
+                orig_llm_err = sched.llm_provider.last_error
+                sched._health_alert_last_ts.clear()
+                sched.llm_provider.last_error = "429 TEST QUOTA"
+                try:
+                    t_hl = dt.datetime(2026, 12, 16, 1, 0, tzinfo=dt.timezone.utc)
+                    assert await sched.check_system_health_alerts(t_hl) >= 1
+                    assert await sched.check_system_health_alerts(t_hl + dt.timedelta(seconds=60)) == 0
+                finally:
+                    sched.llm_provider.last_error = orig_llm_err
+
+                assert (await client.post("/v1/dashboard/chat/clear-watermark", headers=csrf_headers, json={
+                    "persona_slug": "assistant",
+                    "clear_before_id": 25,
+                })).status_code == 200
+                r_wm = await client.get("/v1/mobile/chat/clear-watermark", headers=mob_headers)
+                assert r_wm.status_code == 200 and r_wm.json()["watermarks"].get("assistant") == 25
+                assert (await client.post("/v1/mobile/chat/clear-watermark", headers=mob_headers, json={
+                    "persona_slug": "assistant",
+                    "clear_before_id": 0,
+                })).status_code == 200
+                r_wm2 = await client.get("/v1/dashboard/chat/clear-watermark")
+                assert r_wm2.status_code == 200 and "assistant" not in r_wm2.json()["watermarks"]
+                print("[PASS] 05. Quiet Hours, Health Self-Alerts & Clear Watermark Sync Verified")
+
+                # 7. Token Revocation
                 assert (await client.delete("/v1/dashboard/mobile/tokens/android_test_01", headers=csrf_headers)).status_code == 200
                 assert (await client.get("/v1/mobile/state", headers=mob_headers)).status_code == 401
                 print("[PASS] 04. Proactive AI Rules, SSE, Mobile/Desktop Popups & Token Revocation Verified")

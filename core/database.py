@@ -3920,3 +3920,98 @@ async def mark_proactive_rule_fired(rule_id: int, fired_at_utc: Optional[str] = 
         await conn.commit()
     finally:
         await conn.close()
+
+
+DEFAULT_PROACTIVE_SETTINGS: Dict[str, Any] = {
+    "quiet_enabled": False,
+    "quiet_start": "23:00",
+    "quiet_end": "06:00",
+    "respect_sleep_mode": True,
+}
+
+
+def _valid_hhmm(val: Any, fallback: str) -> str:
+    txt = str(val or "").strip()
+    if len(txt) == 5 and txt[2] == ":":
+        try:
+            hh, mm = int(txt[:2]), int(txt[3:])
+            if 0 <= hh <= 23 and 0 <= mm <= 59:
+                return f"{hh:02d}:{mm:02d}"
+        except ValueError:
+            pass
+    return fallback
+
+
+async def get_proactive_settings() -> Dict[str, Any]:
+    raw = await get_state("proactive_settings", "")
+    data = dict(DEFAULT_PROACTIVE_SETTINGS)
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                data["quiet_enabled"] = bool(parsed.get("quiet_enabled", data["quiet_enabled"]))
+                data["quiet_start"] = _valid_hhmm(parsed.get("quiet_start"), data["quiet_start"])
+                data["quiet_end"] = _valid_hhmm(parsed.get("quiet_end"), data["quiet_end"])
+                data["respect_sleep_mode"] = bool(parsed.get("respect_sleep_mode", data["respect_sleep_mode"]))
+        except Exception:
+            pass
+    return data
+
+
+async def update_proactive_settings(
+    *,
+    quiet_enabled: Optional[bool] = None,
+    quiet_start: Optional[str] = None,
+    quiet_end: Optional[str] = None,
+    respect_sleep_mode: Optional[bool] = None,
+) -> Dict[str, Any]:
+    cur = await get_proactive_settings()
+    if quiet_enabled is not None:
+        cur["quiet_enabled"] = bool(quiet_enabled)
+    if quiet_start is not None:
+        validated = _valid_hhmm(quiet_start.strip(), "")
+        if not validated:
+            raise ValueError("Format jam mulai Quiet Hours harus HH:MM (contoh 23:00).")
+        cur["quiet_start"] = validated
+    if quiet_end is not None:
+        validated = _valid_hhmm(quiet_end.strip(), "")
+        if not validated:
+            raise ValueError("Format jam selesai Quiet Hours harus HH:MM (contoh 06:00).")
+        cur["quiet_end"] = validated
+    if respect_sleep_mode is not None:
+        cur["respect_sleep_mode"] = bool(respect_sleep_mode)
+    await set_state("proactive_settings", json.dumps(cur, ensure_ascii=False))
+    return cur
+
+
+async def get_chat_clear_watermarks() -> Dict[str, int]:
+    raw = await get_state("chat_clear_watermarks", "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return {}
+        out: Dict[str, int] = {}
+        for k, v in parsed.items():
+            try:
+                iv = int(v)
+                if iv > 0:
+                    out[str(k).strip().lower() or "assistant"] = iv
+            except Exception:
+                pass
+        return out
+    except Exception:
+        return {}
+
+
+async def set_chat_clear_watermark(persona_slug: str, clear_before_id: int) -> Dict[str, int]:
+    slug = (persona_slug or "assistant").strip().lower() or "assistant"
+    cur = await get_chat_clear_watermarks()
+    val = max(0, int(clear_before_id or 0))
+    if val <= 0:
+        cur.pop(slug, None)
+    else:
+        cur[slug] = val
+    await set_state("chat_clear_watermarks", json.dumps(cur, ensure_ascii=False))
+    return cur

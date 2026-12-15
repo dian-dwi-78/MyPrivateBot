@@ -563,11 +563,27 @@ async def execute_proactive_rule_by_id(rule_id: int, force_test: bool = True) ->
     return await execute_proactive_rule_dict(rule, force_test=force_test)
 
 
+def _is_in_quiet_window(now_local: datetime.datetime, settings: Dict[str, Any]) -> bool:
+    if not settings.get("quiet_enabled"):
+        return False
+    start = str(settings.get("quiet_start") or "23:00")
+    end = str(settings.get("quiet_end") or "06:00")
+    if start == end:
+        return False
+    cur = now_local.strftime("%H:%M")
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end
+
+
 async def evaluate_proactive_rules_tick(now_utc: Optional[datetime.datetime] = None) -> int:
-    if await is_sleeping():
-        return 0
     now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
     now_local = now_utc.astimezone(LOCAL_TZ)
+    settings = await db.get_proactive_settings()
+    if settings.get("respect_sleep_mode", True) and await is_sleeping():
+        return 0
+    if _is_in_quiet_window(now_local, settings):
+        return 0
     cur_hhmm = now_local.strftime("%H:%M")
     cur_date_min = now_local.strftime("%Y-%m-%d %H:%M")
     cur_weekday = now_local.weekday()
@@ -666,6 +682,62 @@ async def trigger_proactive(instruction: str):
     )
 
 _last_minute_ran: Optional[str] = None
+_adapter_last_poll_ts: Dict[str, float] = {}
+_health_alert_last_ts: Dict[str, float] = {}
+HEALTH_ALERT_COOLDOWN_SEC = 3600
+
+
+def record_adapter_heartbeat(platform: str) -> None:
+    plat = (platform or "").strip().lower()
+    if plat in ("discord", "telegram"):
+        _adapter_last_poll_ts[plat] = datetime.datetime.now(datetime.timezone.utc).timestamp()
+
+
+async def check_system_health_alerts(now_utc: Optional[datetime.datetime] = None) -> int:
+    """Detects MQTT, adapter heartbeat, or LLM errors and emits rate-limited self-alerts."""
+    if await is_sleeping():
+        return 0
+    now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    now_ts = now_utc.timestamp()
+    issues: List[Tuple[str, str]] = []
+
+    try:
+        from core.mqtt_service import mqtt_service
+        st = mqtt_service.get_runtime_status()
+        if st.get("last_error") and st.get("status") != "connected":
+            issues.append(("mqtt_error", f"MQTT broker terputus: {str(st['last_error'])[:160]}"))
+    except Exception:
+        pass
+
+    if getattr(llm_provider, "last_error", ""):
+        issues.append(("llm_error", f"LLM terakhir bermasalah: {str(llm_provider.last_error)[:160]}"))
+
+    now_real_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    for plat, last_ts in list(_adapter_last_poll_ts.items()):
+        gap = now_real_ts - last_ts
+        if gap > 180:
+            issues.append((f"adapter_{plat}_stale", f"Adapter {plat.capitalize()} tidak melakukan polling selama {int(gap)} detik."))
+
+    sent = 0
+    for key, msg in issues:
+        prev = _health_alert_last_ts.get(key, 0.0)
+        if (now_ts - prev) < HEALTH_ALERT_COOLDOWN_SEC:
+            continue
+        _health_alert_last_ts[key] = now_ts
+        await db.enqueue_outbox(
+            platform="all",
+            target_id=DISCORD_OWNER_ID,
+            content=f"[Kesehatan Sistem {BOT_NAME}] {msg}",
+            meta={
+                "kind": "system_health",
+                "title": f"{BOT_NAME} • Peringatan Sistem",
+                "popup": True,
+                "issue_key": key,
+            },
+        )
+        sent += 1
+    return sent
+
 
 async def proactive_tick():
     global _last_minute_ran
@@ -698,6 +770,7 @@ async def proactive_tick():
 
     if now_wib.minute % 5 == 0:
         await sync_calendar_focus_to_busy_mode()
+        await check_system_health_alerts(now_utc)
 
     if now_wib.minute % 30 == 0:
         await check_unread_important_emails()
