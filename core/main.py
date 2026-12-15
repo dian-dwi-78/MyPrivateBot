@@ -18,6 +18,7 @@ from core.mqtt_service import mqtt_manager
 from core.adapter_manager import adapter_manager
 from core.security import verify_dashboard_network_access
 from core.api.routes import router
+from core.api.mobile_routes import mobile_router
 from core.api.dashboard_routes import dashboard_router, finance_api_router, schedule_api_router
 
 # aiomqtt requires SelectorEventLoop on Windows (ProactorEventLoop lacks add_reader)
@@ -145,6 +146,7 @@ async def add_security_headers(request: Request, call_next):
 
 
 app.include_router(router)
+app.include_router(mobile_router)
 app.include_router(dashboard_router)
 app.include_router(schedule_api_router)
 app.include_router(finance_api_router)

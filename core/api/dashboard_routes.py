@@ -1,4 +1,5 @@
 import os
+import json
 import datetime
 import time
 from typing import Dict, Any, Optional, List
@@ -263,6 +264,40 @@ async def web_create_pairing_code():
     code, expires_at = await db.create_pairing_code(GLOBAL_OWNER_ID, ttl_minutes=5)
     return {"code": code, "expires_at": expires_at}
 
+@dashboard_router.get("/mobile/qr.svg", dependencies=[Depends(verify_dashboard_session)])
+async def web_mobile_pairing_qr(request: Request, code: str, server_url: Optional[str] = None):
+    from fastapi.responses import Response
+    from core.qr_svg import render_qr_svg
+    base = (server_url or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    payload = json.dumps({"server_url": base, "code": code.strip(), "bot_name": BOT_NAME}, separators=(",", ":"))
+    svg = render_qr_svg(payload, box_px=240, quiet=2)
+    return Response(content=svg, media_type="image/svg+xml")
+
+@dashboard_router.get("/mobile/notifications", dependencies=[Depends(verify_dashboard_session)])
+async def web_list_mobile_notifications(only_important: bool = False, include_read: bool = False, limit: int = 30):
+    notifs = await db.list_mobile_notifications(
+        only_important=only_important,
+        unsurfaced_only=not include_read,
+        limit=limit,
+    )
+    devices = await db.list_mobile_devices()
+    return {"notifications": notifs, "devices": devices}
+
+class WebMobileNotifsAckRequest(BaseModel):
+    notif_ids: List[int]
+
+@dashboard_router.post("/mobile/notifications/ack", dependencies=[Depends(verify_dashboard_session)])
+async def web_ack_mobile_notifications(req: WebMobileNotifsAckRequest):
+    acked = await db.mark_mobile_notifications_surfaced(req.notif_ids)
+    return {"status": "ok", "acked": acked}
+
+@dashboard_router.delete("/mobile/tokens/{device_id}", dependencies=[Depends(verify_dashboard_session)])
+async def web_revoke_mobile_token(device_id: str):
+    ok = await db.revoke_mobile_device_token(device_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Perangkat mobile tidak ditemukan.")
+    return {"status": "revoked", "device_id": device_id}
+
 @dashboard_router.delete("/principals/{principal_id}", dependencies=[Depends(verify_dashboard_session)])
 async def web_revoke_principal(principal_id: int):
     ok = await db.revoke_principal(principal_id)
@@ -274,18 +309,23 @@ async def web_revoke_principal(principal_id: int):
 # 3. WEB CHAT (UNIFIED MEMORY)
 # ==========================================
 @dashboard_router.get("/chat/history", dependencies=[Depends(verify_dashboard_session)])
-async def web_chat_history(limit: int = 30):
+async def web_chat_history(limit: int = 40):
     lim = max(1, min(int(limit), 100))
     active = await db.get_active_persona()
     p_slug = active.get("slug", "assistant")
-    rows = await db.load_owner_history(GLOBAL_OWNER_ID, limit=lim, persona_slug=p_slug)
+    rows = await db.load_owner_history_with_ids(GLOBAL_OWNER_ID, limit=lim, persona_slug=p_slug)
+    approvals = await db.list_approvals(status="pending")
+    latest_id = max((m["id"] for m in rows), default=0)
     return {
         "bot_name": BOT_NAME,
         "active_persona": {
             "slug": p_slug,
             "display_name": active.get("display_name", BOT_NAME),
         },
-        "messages": [{"role": r, "content": c} for r, c in rows],
+        "sleep_active": await is_sleeping(),
+        "pending_approvals_count": len(approvals),
+        "latest_msg_id": latest_id,
+        "messages": [{"id": m["id"], "role": m["role"], "content": m["content"]} for m in rows],
     }
 
 @dashboard_router.post("/chat", dependencies=[Depends(verify_dashboard_session)])
@@ -1122,6 +1162,72 @@ async def api_snooze_reminder(reminder_id: int, req: ScheduleSnoozeWebRequest):
 async def api_get_agenda(range_spec: str = "hari ini"):
     from core.api.routes import render_local_agenda_text
     return {"agenda_text": await render_local_agenda_text(range_spec)}
+
+
+class ProactiveRuleCreateWebRequest(BaseModel):
+    name: str
+    trigger_type: str = "schedule"
+    time_hhmm: Optional[str] = None
+    weekdays: List[int] = []
+    idle_hours: Optional[float] = None
+    context_prompt: str
+    include_briefing_card: bool = False
+    enabled: bool = True
+
+
+class ProactiveRuleToggleWebRequest(BaseModel):
+    enabled: Optional[bool] = None
+
+
+@dashboard_router.get("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])
+async def api_list_proactive_rules():
+    return {"rules": await db.list_proactive_rules()}
+
+
+@dashboard_router.post("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])
+async def api_create_proactive_rule(req: ProactiveRuleCreateWebRequest):
+    try:
+        rule = await db.create_proactive_rule(
+            name=req.name,
+            trigger_type=req.trigger_type,
+            context_prompt=req.context_prompt,
+            time_hhmm=req.time_hhmm,
+            weekdays=req.weekdays,
+            idle_hours=req.idle_hours,
+            include_briefing_card=req.include_briefing_card,
+            enabled=req.enabled,
+        )
+        return {"status": "ok", "rule": rule}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@dashboard_router.post("/proactive-rules/{rule_id}/toggle", dependencies=[Depends(verify_dashboard_session)])
+async def api_toggle_proactive_rule(rule_id: int, req: Optional[ProactiveRuleToggleWebRequest] = None):
+    rule = await db.toggle_proactive_rule(rule_id, enabled=(req.enabled if req else None))
+    if not rule:
+        raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    return {"status": "ok", "rule": rule}
+
+
+@dashboard_router.post("/proactive-rules/{rule_id}/test", dependencies=[Depends(verify_dashboard_session)])
+async def api_test_proactive_rule(rule_id: int):
+    from core.scheduler import execute_proactive_rule_by_id
+    res = await execute_proactive_rule_by_id(rule_id, force_test=True)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    return res
+
+
+@dashboard_router.delete("/proactive-rules/{rule_id}", dependencies=[Depends(verify_dashboard_session)])
+async def api_delete_proactive_rule(rule_id: int):
+    try:
+        ok = await db.delete_proactive_rule(rule_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        return {"status": "deleted", "rule_id": rule_id}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
 
 # ==========================================

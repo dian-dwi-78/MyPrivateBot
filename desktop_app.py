@@ -10,7 +10,12 @@ Runs the FastAPI Core (+ optional Discord adapter) in the background with:
 import argparse
 import collections
 import datetime
+import hashlib
+import hmac
+import json
 import os
+import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -252,6 +257,8 @@ class DesktopLogGUI:
         self._last_seq = -1
         self._only_errors = False
         self._tray_icon = None
+        self._popup_win = None
+        self._popup_stop = threading.Event()
 
         self.root = tk.Tk()
         self.root.title(f"{bot_name} — Live Logs & Server Control")
@@ -300,6 +307,109 @@ class DesktopLogGUI:
 
         self.runner.on_early_crash = lambda: self.root.after(0, self.show_window)
         self.root.after(250, self._poll_logs)
+        threading.Thread(target=self._desktop_popup_loop, daemon=True).start()
+
+    def _signed_service_post(self, path: str, body_dict: Optional[dict] = None, timeout: float = 4.0) -> Optional[dict]:
+        tok = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()
+        sec = os.getenv("ADAPTER_SHARED_SECRET", "").strip()
+        if not tok or not sec:
+            return None
+        raw = json.dumps(body_dict or {}).encode("utf-8")
+        ts = str(time.time())
+        nonce = secrets.token_hex(12)
+        msg = f"{ts}.{nonce}.".encode("utf-8") + raw
+        sig = hmac.new(sec.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=raw,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Service-Token": tok,
+                "X-Timestamp": ts,
+                "X-Nonce": nonce,
+                "X-Signature": sig,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                txt = resp.read().decode("utf-8", errors="replace")
+                return json.loads(txt) if txt else {}
+        except Exception:
+            return None
+
+    def _desktop_popup_loop(self) -> None:
+        while not self._popup_stop.wait(10.0):
+            try:
+                data = self._signed_service_post("/v1/outbox/desktop-poll?limit=5", {})
+                if not data:
+                    continue
+                for n in (data.get("notifications") or []):
+                    if n.get("popup") or n.get("reminder_id") is not None or n.get("kind") in ("reminder", "proactive_ai"):
+                        self.root.after(0, lambda item=n: self._show_popup_card(item))
+            except Exception:
+                pass
+
+    def _close_popup_card(self) -> None:
+        if self._popup_win is not None:
+            try:
+                self._popup_win.destroy()
+            except Exception:
+                pass
+            self._popup_win = None
+
+    def _show_popup_card(self, notif: dict) -> None:
+        tk = self.tk
+        self._close_popup_card()
+        title = str(notif.get("title") or self.bot_name).strip() or self.bot_name
+        raw_body = str(notif.get("content") or "")
+        body = re.sub(r"\*\*([^*]+)\*\*", r"\1", raw_body).replace("`", "").strip() or "Ada pengingat baru."
+        rid = notif.get("reminder_id")
+
+        win = tk.Toplevel(self.root)
+        self._popup_win = win
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg="#06B6D4")
+
+        w, h = 440, 250
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        win.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+
+        inner = tk.Frame(win, bg="#0F172A", padx=16, pady=14)
+        inner.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+
+        hdr = tk.Frame(inner, bg="#0F172A")
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text=title, bg="#0F172A", fg="#F1F5F9", font=("Segoe UI" if sys.platform == "win32" else "Sans", 11, "bold")).pack(side=tk.LEFT)
+        tk.Button(hdr, text="✕", command=self._close_popup_card, bg="#1E293B", fg="#94A3B8", relief=tk.FLAT, padx=6).pack(side=tk.RIGHT)
+
+        sub = f"Pengingat #{rid}" if rid is not None else "Check-in Proaktif AI"
+        tk.Label(inner, text=sub, bg="#0F172A", fg="#22D3EE", font=("Segoe UI" if sys.platform == "win32" else "Sans", 9)).pack(anchor="w", pady=(2, 8))
+
+        txt = tk.Text(inner, bg="#1E293B", fg="#E2E8F0", relief=tk.FLAT, wrap=tk.WORD, height=6, padx=10, pady=8)
+        txt.insert("1.0", body)
+        txt.configure(state=tk.DISABLED)
+        txt.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        btns = tk.Frame(inner, bg="#0F172A")
+        btns.pack(fill=tk.X)
+        if rid is not None:
+            def _act_done():
+                threading.Thread(target=self._signed_service_post, args=(f"/v1/outbox/desktop-reminders/{int(rid)}/done", {}), daemon=True).start()
+                self._close_popup_card()
+
+            def _act_snz():
+                threading.Thread(target=self._signed_service_post, args=(f"/v1/outbox/desktop-reminders/{int(rid)}/snooze?duration=10m", {"duration": "10m"}), daemon=True).start()
+                self._close_popup_card()
+
+            tk.Button(btns, text="Selesai", command=_act_done, bg="#06B6D4", fg="#FFFFFF", relief=tk.FLAT, padx=12, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+            tk.Button(btns, text="Tunda 10m", command=_act_snz, bg="#1E293B", fg="#E2E8F0", relief=tk.FLAT, padx=12, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        else:
+            tk.Button(btns, text="Buka Chat", command=lambda: (self.open_chat(), self._close_popup_card()), bg="#06B6D4", fg="#FFFFFF", relief=tk.FLAT, padx=12, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+
+        tk.Button(btns, text="Tutup", command=self._close_popup_card, bg="#334155", fg="#E2E8F0", relief=tk.FLAT, padx=12, pady=4).pack(side=tk.RIGHT)
 
     def _on_close_window(self) -> None:
         if self._tray_icon is not None:
@@ -370,6 +480,8 @@ class DesktopLogGUI:
             return False
 
     def quit_app(self) -> None:
+        self._popup_stop.set()
+        self._close_popup_card()
         if self._tray_icon is not None:
             try:
                 self._tray_icon.stop()

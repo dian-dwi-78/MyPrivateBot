@@ -881,3 +881,32 @@ registry.register(ToolSpec(
     handler=_handle_finance_record,
     summary_builder=_summary_fin_record
 ))
+
+
+class MobileNotifReadArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    only_important: bool = Field(default=False, description="True jika hanya ingin melihat notifikasi HP penting/prioritas")
+    limit: int = Field(default=15, ge=1, le=40, description="Jumlah notifikasi HP terbaru yang diambil")
+
+
+async def _handle_mobile_recent_notifications(args: MobileNotifReadArgs, ctx: Dict[str, Any]) -> str:
+    rows = await db.list_mobile_notifications(only_important=bool(args.only_important), limit=int(args.limit))
+    if not rows:
+        return "Belum ada notifikasi HP yang tersinkron di database saat ini."
+    lines = []
+    for r in rows:
+        prio = (r.get("priority") or "normal").upper()
+        app = r.get("app_label") or r.get("package_name") or "App"
+        summary = r.get("summary") or f"{r.get('title', '')}: {r.get('body', '')}"
+        lines.append(f"- [{prio}] {app}: {summary}")
+    return "\n".join(lines)
+
+
+registry.register(ToolSpec(
+    name="mobile_recent_notifications",
+    description="Membaca ringkasan notifikasi HP terbaru yang sudah disinkronkan oleh aplikasi Android ke server (R0).",
+    risk_level=RiskLevel.R0,
+    args_schema=MobileNotifReadArgs,
+    handler=_handle_mobile_recent_notifications,
+    summary_builder=lambda a: f"Baca {a.limit} notifikasi HP terbaru (only_important={a.only_important})"
+))

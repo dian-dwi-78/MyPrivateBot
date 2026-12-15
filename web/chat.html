@@ -132,6 +132,7 @@
         <select id="sel-model" class="hidden" title="Switch Gemini model"></select>
         <select id="sel-persona" class="hidden" title="Switch active persona"></select>
         <button id="btn-theme" type="button" title="Toggle Light / Dark mode">Dark</button>
+        <button id="btn-clear-chat" type="button" title="Bersihkan tampilan chat saja">Bersihkan</button>
         <a href="/" style="text-decoration: none;"><button type="button">Control Plane</button></a>
       </div>
     </header>
@@ -163,6 +164,8 @@
     let csrfToken = "";
     let botName = "MyPrivateBot";
     let activePersonaName = "Assistant";
+    let pwaPersonaSlug = "assistant";
+    let pwaLatestMsgId = 0;
 
     function applyTheme(theme) {
       const t = theme === "dark" ? "dark" : "light";
@@ -298,6 +301,9 @@
       ]);
       botName = hist.bot_name || botName;
       activePersonaName = hist.active_persona?.display_name || botName;
+      pwaPersonaSlug = hist.active_persona?.slug || "assistant";
+      const latestId = Number(hist.latest_msg_id || 0);
+      if (latestId > pwaLatestMsgId) pwaLatestMsgId = latestId;
       document.title = `${botName} — Focus Chat`;
       document.getElementById("hdr-title").textContent = `${botName} — ${activePersonaName}`;
 
@@ -323,13 +329,24 @@
 
       const box = document.getElementById("chat-scroll");
       box.replaceChildren();
-      const msgs = hist.messages || [];
+      const hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + pwaPersonaSlug) || "0");
+      const msgs = (hist.messages || []).filter(m => !m.id || Number(m.id) > hideBefore);
       if (msgs.length === 0) {
         appendFormattedMessage("assistant", `Halo! ${activePersonaName} siap membantu.`);
       } else {
         msgs.forEach(m => appendFormattedMessage(m.role === "user" ? "user" : "assistant", m.content));
       }
     }
+
+    document.getElementById("btn-clear-chat").onclick = () => {
+      if (!confirm("Bersihkan tampilan riwayat chat ini? Database dan memori tetap tersimpan.")) return;
+      if (pwaLatestMsgId > 0) {
+        localStorage.setItem("mpb_web_chat_hide_" + pwaPersonaSlug, String(pwaLatestMsgId));
+      }
+      const box = document.getElementById("chat-scroll");
+      box.replaceChildren();
+      appendFormattedMessage("assistant", `Tampilan dibersihkan. ${activePersonaName} siap membantu.`);
+    };
 
     async function setAuthenticated(ok) {
       document.getElementById("login-box").classList.toggle("hidden", ok);

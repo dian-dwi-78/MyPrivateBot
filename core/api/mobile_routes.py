@@ -1,0 +1,1036 @@
+import asyncio
+import datetime
+import hmac
+import json
+import os
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+import core.config as core_cfg
+import core.database as db
+from core.agent import process_approval_decision
+from core.api.routes import ChatRequest, chat_endpoint
+from core.config import BOT_NAME, GLOBAL_OWNER_ID, LOCAL_TZ, MOBILE_API_TOKEN, MOBILE_CLIENT_ID
+from core.llm import get_system_metrics
+from core.scheduler import busy_state, is_sleeping, set_sleeping
+from core.security import verify_dashboard_network_access
+from core.tools import registry
+
+mobile_router = APIRouter(
+    prefix="/v1/mobile",
+    tags=["Mobile & Android Widget"],
+    dependencies=[Depends(verify_dashboard_network_access)],
+)
+
+_SENSITIVE_OTP_RE = re.compile(
+    r"\b(?:otp|one[\s-]*time[\s-]*password|kode\s*(?:verifikasi|keamanan|akses|autentikasi|otp)|verification\s*code|auth\s*code|passcode|pin\s*transaksi|cvv|cvc)\b",
+    re.I,
+)
+_NOISE_NOTIF_RE = re.compile(
+    r"^(?:checking for new messages|memeriksa pesan baru|\d+\s+(?:new\s+)?messages?(?:\s+from\s+\d+\s+chats?)?|\d+\s+pesan(?:\s+baru)?(?:\s+dari\s+\d+\s+chat)?|whatsapp web is currently active|sedang mengunduh.*|downloading.*)$",
+    re.I,
+)
+_REPLY_MODES = ("auto", "short", "detailed")
+
+
+def _clean_text_for_speech(text: str) -> Tuple[str, str]:
+    txt = str(text or "")
+    txt = re.sub(r"\*{1,2}\([^()]*\)\*{1,2}|\([^()]*\)", " ", txt)
+    txt = re.sub(r"```[\s\S]*?```", " ", txt)
+    txt = re.sub(r"`([^`]+)`", r"\1", txt)
+    txt = re.sub(r"\*\*([^*]+)\*\*", r"\1", txt)
+    txt = re.sub(r"\*([^*]+)\*", r"\1", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt, ""
+
+
+def _is_noise_notification(title: str, body: str) -> bool:
+    t = (title or "").strip()
+    b = (body or "").strip()
+    if not t and not b:
+        return True
+    if b and _NOISE_NOTIF_RE.match(b):
+        return True
+    if t and not b and _NOISE_NOTIF_RE.match(t):
+        return True
+    return False
+
+
+def _mask_sensitive_text(text: str) -> str:
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    if _SENSITIVE_OTP_RE.search(clean):
+        return "[Disensor otomatis: pesan berisi kode OTP / verifikasi sensitif]"
+    return clean
+
+
+async def verify_mobile_auth(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> Dict[str, Any]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Bearer token.")
+    provided = authorization[7:].strip()
+    if not provided:
+        raise HTTPException(status_code=401, detail="Empty Bearer token.")
+
+    env_tok = os.getenv("MOBILE_API_TOKEN", MOBILE_API_TOKEN).strip()
+    if env_tok and len(env_tok) >= 32 and hmac.compare_digest(provided, env_tok):
+        default_dev = os.getenv("MOBILE_CLIENT_ID", MOBILE_CLIENT_ID).strip() or "android-mobile"
+        return {"authenticated": True, "device_id": default_dev, "device_name": "Primary Android"}
+
+    rec = await db.verify_mobile_bearer_token(provided)
+    if rec:
+        return {"authenticated": True, "device_id": rec["device_id"], "device_name": rec["device_name"]}
+
+    raise HTTPException(status_code=401, detail="Invalid or revoked mobile Bearer token.")
+
+
+class MobilePairRequest(BaseModel):
+    pairing_code: str
+    device_id: Optional[str] = None
+    device_name: str = "Android Device"
+
+
+class MobileModeRequest(BaseModel):
+    action: str
+    value: Optional[str] = None
+    reason: Optional[str] = "Sedang sibuk"
+
+
+class MobileChatRequest(BaseModel):
+    text: str = ""
+    mode: Optional[str] = None
+    image_b64: Optional[str] = None
+    image_mime: Optional[str] = "image/jpeg"
+    audio_b64: Optional[str] = None
+    audio_mime: Optional[str] = "audio/mp4"
+
+
+class MobileApprovalDecisionRequest(BaseModel):
+    decision: str
+    payload_hash: str
+    totp_code: Optional[str] = None
+
+
+class MobileApprovalEditRequest(BaseModel):
+    to_email: Optional[str] = None
+    cc: Optional[str] = None
+    subject: Optional[str] = None
+    body_text: Optional[str] = None
+
+
+class PhoneNotificationItem(BaseModel):
+    package_name: str
+    app_label: str = ""
+    title: str = ""
+    body: str = ""
+    posted_at_ms: Optional[int] = None
+
+
+class MobileNotificationsIngestRequest(BaseModel):
+    notifications: List[PhoneNotificationItem]
+
+
+class MobileNotificationsAckRequest(BaseModel):
+    notif_ids: List[int]
+
+
+async def _serialize_schedules(rows: List[Dict[str, Any]], limit: int = 20) -> List[Dict[str, Any]]:
+    from core.schedule_engine import ScheduleRule, format_rule_summary_id
+
+    out: List[Dict[str, Any]] = []
+    for r in rows[:limit]:
+        freq = "once"
+        summary = r.get("message", "")
+        raw_rule = r.get("rule_json")
+        if raw_rule:
+            try:
+                rule = ScheduleRule.model_validate_json(raw_rule)
+                freq = rule.freq
+                summary = format_rule_summary_id(rule)
+            except Exception:
+                pass
+        out.append({
+            "id": r["id"],
+            "message": r.get("message", ""),
+            "kind": r.get("kind", "reminder"),
+            "status": r.get("status", "active"),
+            "freq": freq,
+            "next_fire_at": r.get("next_fire_at") or r.get("remind_at") or "",
+            "summary": summary,
+        })
+    return out
+
+
+async def _collect_mobile_state() -> Dict[str, Any]:
+    active_persona = await db.get_active_persona()
+    personas = await db.list_personas()
+    approvals = await db.list_approvals(status="pending")
+    important_notifs = await db.list_mobile_notifications(only_important=True, unsurfaced_only=True, limit=5)
+    active_todos = await db.list_todos(include_done=False)
+    active_scheds = await db.list_schedules_v2(include_all=False)
+    serialized_scheds = await _serialize_schedules(active_scheds, limit=6)
+    sleep_on = await is_sleeping()
+    reply_mode = (await db.get_state("mobile_reply_mode", "auto") or "auto").strip().lower()
+    if reply_mode not in _REPLY_MODES:
+        reply_mode = "auto"
+
+    return {
+        "bot_name": BOT_NAME,
+        "sleep_active": sleep_on,
+        "busy_active": bool(busy_state.get("active")),
+        "busy_message": busy_state.get("message") or "",
+        "mobile_reply_mode": reply_mode,
+        "active_persona": {
+            "slug": active_persona.get("slug", "assistant"),
+            "display_name": active_persona.get("display_name", BOT_NAME),
+            "avatar_emoji": active_persona.get("avatar_emoji", ""),
+        },
+        "personas": [
+            {"slug": p["slug"], "display_name": p["display_name"], "is_active": bool(p.get("is_active"))}
+            for p in personas
+        ],
+        "pending_approvals_count": len(approvals),
+        "pending_approvals": approvals[:5],
+        "important_notifications_count": len(important_notifs),
+        "important_notifications": important_notifs,
+        "todos_active_count": len(active_todos),
+        "todos_top": active_todos[:5],
+        "upcoming_schedules": serialized_scheds,
+        "system_metrics": get_system_metrics(),
+    }
+
+
+def _heuristic_triage_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    combined = f"{item.get('app_label', '')} {item.get('title', '')} {item.get('body', '')}".lower()
+    pkg = (item.get("package_name") or "").lower()
+    urgent_kw = ("urgent", "penting", "deadline", "meeting", "rapat", "transfer", "tagihan", "gagal", "error", "warning", "telepon", "missed call", "panggilan tak terjawab", "darurat", "interview")
+    promo_kw = ("diskon", "promo", "cashback", "flash sale", "voucher", "gratis ongkir", "iklan")
+    is_chat_or_mail = any(k in pkg for k in ("whatsapp", "telegram", "discord", "gmail", "mail", "calendar", "slack", "teams"))
+
+    if any(k in combined for k in promo_kw):
+        prio, imp, cat = "low", False, "promo"
+    elif any(k in combined for k in urgent_kw):
+        prio, imp, cat = "critical", True, "urgent"
+    elif is_chat_or_mail:
+        prio, imp, cat = "important", True, "message"
+    else:
+        prio, imp, cat = "normal", False, "general"
+
+    title = item.get("title") or item.get("app_label") or "Notifikasi"
+    body = item.get("body") or ""
+    snippet = f"{item.get('app_label')}: {title}" + (f" — {body[:120]}" if body else "")
+    return {
+        "notif_id": item["notif_id"],
+        "priority": prio,
+        "is_important": imp,
+        "category": cat,
+        "summary": snippet[:240],
+    }
+
+
+async def _classify_notifications_locally(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
+    """Deterministic zero-LLM phone notification classifier and formatter (zero API token cost)."""
+    if not items:
+        return [], ""
+
+    results: List[Dict[str, Any]] = []
+    for it in items[:20]:
+        tr = _heuristic_triage_item(it)
+        await db.update_mobile_notification_triage(
+            notif_id=it["notif_id"],
+            priority=tr["priority"],
+            is_important=tr["is_important"],
+            summary=tr["summary"],
+            category=tr["category"],
+        )
+        results.append({**it, **tr})
+
+    sync_lines = [f"- {r['summary']}" for r in results if r.get("priority") != "low"]
+    batch_digest = "\n".join(sync_lines[:6]) if sync_lines else ""
+    return results, batch_digest
+
+
+@mobile_router.post("/pair")
+async def pair_mobile_device(req: MobilePairRequest):
+    code = (req.pairing_code or "").strip()
+    if not code:
+        raise HTTPException(status_code=422, detail="pairing_code wajib diisi.")
+    dev_id = (req.device_id or "").strip() or (os.getenv("MOBILE_CLIENT_ID", MOBILE_CLIENT_ID).strip() or "android-mobile")
+    ok, msg = await db.redeem_pairing_code(code, "mobile", dev_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    token = await db.issue_mobile_device_token(dev_id, req.device_name, GLOBAL_OWNER_ID)
+    state = await _collect_mobile_state()
+    return {
+        "status": "paired",
+        "token": token,
+        "device_id": dev_id,
+        "device_name": req.device_name,
+        "state": state,
+    }
+
+
+@mobile_router.get("/state")
+async def get_mobile_state(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    state = await _collect_mobile_state()
+    state["device"] = {"device_id": auth["device_id"], "device_name": auth["device_name"]}
+    return state
+
+
+@mobile_router.get("/history")
+async def get_mobile_chat_history(
+    limit: int = 40,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    lim = max(1, min(int(limit), 100))
+    active = await db.get_active_persona()
+    p_slug = active.get("slug", "assistant")
+    rows = await db.load_owner_history_with_ids(GLOBAL_OWNER_ID, limit=lim, persona_slug=p_slug)
+    latest_id = max((m["id"] for m in rows), default=0)
+    return {
+        "active_persona": {
+            "slug": p_slug,
+            "display_name": active.get("display_name", BOT_NAME),
+        },
+        "latest_msg_id": latest_id,
+        "messages": [{"id": m["id"], "role": m["role"], "content": m["content"]} for m in rows],
+    }
+
+
+@mobile_router.post("/mode")
+async def update_mobile_mode(req: MobileModeRequest, auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    act = (req.action or "").strip().lower()
+    if act == "toggle_sleep":
+        cur = await is_sleeping()
+        await set_sleeping(not cur)
+        await db.write_audit_log(f"mobile:{auth['device_id']}", "mobile_toggle_sleep", None, {"sleep": not cur})
+    elif act == "toggle_busy":
+        new_val = not bool(busy_state.get("active"))
+        busy_state["active"] = new_val
+        if new_val and req.reason:
+            busy_state["message"] = req.reason[:120]
+        await db.set_state("busy_active", "1" if new_val else "0")
+        await db.write_audit_log(f"mobile:{auth['device_id']}", "mobile_toggle_busy", None, {"busy": new_val})
+    elif act == "cycle_reply_mode":
+        cur = (await db.get_state("mobile_reply_mode", "auto") or "auto").strip().lower()
+        idx = _REPLY_MODES.index(cur) if cur in _REPLY_MODES else 0
+        nxt = _REPLY_MODES[(idx + 1) % len(_REPLY_MODES)]
+        await db.set_state("mobile_reply_mode", nxt)
+    elif act == "set_reply_mode":
+        val = (req.value or "auto").strip().lower()
+        if val not in _REPLY_MODES:
+            raise HTTPException(status_code=400, detail="Mode harus auto, short, atau detailed.")
+        await db.set_state("mobile_reply_mode", val)
+    elif act == "activate_persona":
+        slug = (req.value or "").strip().lower()
+        ok = await db.set_active_persona(slug, actor=f"mobile:{auth['device_id']}")
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Persona '{slug}' tidak ditemukan.")
+    else:
+        raise HTTPException(status_code=400, detail=f"Action mode tidak dikenal: {act}")
+
+    state = await _collect_mobile_state()
+    return {"status": "ok", "state": state}
+
+
+@mobile_router.post("/chat")
+async def mobile_chat_endpoint(req: MobileChatRequest, auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    attachments: List[Dict[str, str]] = []
+    if req.image_b64:
+        attachments.append({
+            "filename": "mobile_image.jpg",
+            "content_type": req.image_mime or "image/jpeg",
+            "data_b64": req.image_b64,
+        })
+    if req.audio_b64:
+        attachments.append({
+            "filename": "mobile_voice.m4a",
+            "content_type": req.audio_mime or "audio/mp4",
+            "data_b64": req.audio_b64,
+        })
+
+    text = (req.text or "").strip()
+    if not text and req.audio_b64:
+        text = "Dengarkan pesan suara ini lalu jawab langsung maksud dan permintaanku."
+    elif not text and req.image_b64:
+        text = "Tolong lihat dan jelaskan gambar ini."
+    if not text and not attachments:
+        raise HTTPException(status_code=400, detail="Pesan teks atau lampiran audio/gambar wajib diisi.")
+
+    mode = req.mode
+    if not mode:
+        pref = (await db.get_state("mobile_reply_mode", "auto") or "auto").strip().lower()
+        if pref in ("short", "detailed"):
+            mode = pref.upper()
+
+    import time as _t
+    res = await chat_endpoint(
+        ChatRequest(
+            platform="mobile",
+            external_id=auth["device_id"],
+            channel_id=auth["device_id"],
+            message_id=f"mob_{int(_t.time() * 1000)}",
+            text=text,
+            is_dm=True,
+            is_mentioned=True,
+            mode=mode,
+            image_attachments=attachments or None,
+        )
+    )
+    active = await db.get_active_persona()
+    tts_prose, _ = _clean_text_for_speech(res.text or "")
+    return {
+        "reply": res.text,
+        "tts_text": tts_prose,
+        "mode": res.mode,
+        "persona": {"slug": active.get("slug", "assistant"), "display_name": active.get("display_name", BOT_NAME)},
+        "approval_requests": res.approval_requests or [],
+        "attachments": res.attachments or [],
+        "task_id": res.task_id,
+    }
+
+
+class MobileVoiceRequest(BaseModel):
+    audio_b64: str
+    audio_mime: str = "audio/mp4"
+    caption: str = ""
+    mode: Optional[str] = None
+
+
+@mobile_router.post("/voice")
+async def mobile_voice_upload(
+    req: MobileVoiceRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    b64 = (req.audio_b64 or "").strip()
+    if "," in b64 and b64.startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    if not b64:
+        raise HTTPException(status_code=400, detail="Data audio kosong.")
+    if len(b64) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Ukuran audio melebihi batas.")
+
+    ctype = (req.audio_mime or "audio/mp4").split(";", 1)[0].strip().lower()
+    if not ctype.startswith("audio/"):
+        ctype = "audio/mp4"
+    return await mobile_chat_endpoint(
+        MobileChatRequest(
+            text=(req.caption or "").strip(),
+            mode=req.mode,
+            audio_b64=b64,
+            audio_mime=ctype,
+        ),
+        auth=auth,
+    )
+
+
+@mobile_router.get("/approvals")
+async def mobile_list_approvals(
+    status: str = "pending",
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    return {"approvals": await db.list_approvals(status=status)}
+
+
+@mobile_router.patch("/approvals/{approval_id}")
+async def mobile_edit_approval(
+    approval_id: str,
+    req: MobileApprovalEditRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    rec = await db.get_approval_with_call(approval_id)
+    if not rec or rec.get("status") != "pending":
+        raise HTTPException(status_code=404, detail="Approval pending tidak ditemukan.")
+    cur_args = json.loads(rec.get("args_json") or "{}")
+    if req.to_email is not None and req.to_email.strip():
+        cur_args["to_email"] = req.to_email.strip()
+    if req.cc is not None:
+        cur_args["cc"] = req.cc.strip() or None
+    if req.subject is not None and req.subject.strip():
+        cur_args["subject"] = req.subject.strip()
+    if req.body_text is not None and req.body_text.strip():
+        cur_args["body_text"] = req.body_text.strip()
+    _, c_dict, new_hash, new_sum = registry.validate_and_canonicalize(rec["tool_name"], cur_args)
+    ok = await db.update_pending_approval_args(approval_id, c_dict, new_hash, new_sum)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Gagal memperbarui draf approval.")
+    await db.write_audit_log(f"mobile:{auth['device_id']}", "approval_draft_edited", approval_id, {"tool": rec["tool_name"]})
+    return {"status": "updated", "approval_id": approval_id, "payload_hash": new_hash, "summary": new_sum, "args": c_dict}
+
+
+@mobile_router.post("/approvals/{approval_id}/decision")
+async def mobile_decide_approval(
+    approval_id: str,
+    req: MobileApprovalDecisionRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    ok, msg = await process_approval_decision(
+        approval_id=approval_id,
+        decision=req.decision,
+        payload_hash=req.payload_hash,
+        decided_via=f"mobile:{auth['device_id']}",
+        totp_code=req.totp_code,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "ok", "message": msg}
+
+
+@mobile_router.post("/notifications/ingest")
+async def ingest_phone_notifications(
+    req: MobileNotificationsIngestRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    sanitized_items: List[Dict[str, Any]] = []
+    for n in req.notifications[:30]:
+        clean_title = _mask_sensitive_text(n.title)
+        clean_body = _mask_sensitive_text(n.body)
+        if _is_noise_notification(clean_title, clean_body):
+            continue
+        sanitized_items.append({
+            "package_name": n.package_name,
+            "app_label": n.app_label or n.package_name,
+            "title": clean_title,
+            "body": clean_body,
+            "posted_at_ms": n.posted_at_ms,
+        })
+
+    inserted = await db.store_mobile_notifications(auth["device_id"], sanitized_items)
+    classified, digest = await _classify_notifications_locally(inserted)
+    desktop_sync_items = [r for r in classified if r.get("priority") != "low"]
+    important_alerts = [
+        {
+            "notif_id": r["notif_id"],
+            "app_label": r["app_label"],
+            "title": r["title"],
+            "priority": r["priority"],
+            "category": r["category"],
+            "summary": r["summary"],
+        }
+        for r in classified
+        if r.get("is_important")
+    ]
+
+    if desktop_sync_items:
+        desktop_msg = "[Notifikasi HP]\n" + (digest or "\n".join(f"- {a['summary']}" for a in desktop_sync_items[:6]))
+        conn = await db.get_db()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO outbox (platform, target_id, content, meta_json, delivered, desktop_delivered, mobile_delivered, created_at)
+                VALUES ('desktop', 'owner', ?, '{}', 1, 0, 1, ?)
+                """,
+                (desktop_msg, db.utc_now_str()),
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+
+    return {
+        "status": "ok",
+        "ingested_count": len(inserted),
+        "important_alerts": important_alerts,
+        "batch_summary": digest,
+    }
+
+
+@mobile_router.get("/notifications/summary")
+async def get_phone_notifications_summary(
+    only_important: bool = False,
+    include_read: bool = False,
+    limit: int = 25,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    rows = await db.list_mobile_notifications(
+        only_important=only_important,
+        unsurfaced_only=not include_read,
+        limit=limit,
+    )
+    unread_imp = [r for r in rows if r.get("is_important") and not r.get("surfaced_to_user")]
+    return {
+        "status": "ok",
+        "unread_important_count": len(unread_imp),
+        "notifications": rows,
+    }
+
+
+@mobile_router.post("/notifications/ack")
+async def ack_phone_notifications(
+    req: MobileNotificationsAckRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    updated = await db.mark_mobile_notifications_surfaced(req.notif_ids)
+    return {"status": "ok", "acked": updated}
+
+
+@mobile_router.post("/outbox/poll")
+async def mobile_poll_outbox(
+    limit: int = 10,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    rows = await db.fetch_and_mark_mobile_outbox(limit=limit)
+    items = []
+    for row in rows:
+        meta = row.get("meta") or {}
+        items.append({
+            "id": row["id"],
+            "platform": row.get("platform") or "discord",
+            "target_id": row.get("target_id") or "",
+            "content": row.get("content") or "",
+            "created_at": row.get("created_at") or "",
+            "popup": bool(meta.get("popup", False)),
+            "title": str(meta.get("title") or BOT_NAME),
+            "kind": str(meta.get("kind") or "outbox"),
+            "reminder_id": meta.get("reminder_id"),
+            "rule_id": meta.get("rule_id"),
+        })
+    return {"items": items, "messages": items}
+
+
+class MobileFinanceTxnRequest(BaseModel):
+    kind: str
+    amount_raw: str
+    account_id: int
+    to_account_id: Optional[int] = None
+    category_id: Optional[int] = None
+    note: str = ""
+
+
+class MobileAgendaSnoozeRequest(BaseModel):
+    duration: str = "15m"
+
+
+@mobile_router.get("/finance/summary")
+async def mobile_finance_summary(
+    period: str = "ini",
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    if not getattr(core_cfg, "FEATURE_FINANCE", True):
+        raise HTTPException(status_code=403, detail="Fitur keuangan dinonaktifkan.")
+    from core.finance_engine import (
+        compute_account_balances,
+        compute_monthly_report,
+        format_idr,
+        get_recent_transactions,
+        list_categories,
+    )
+
+    accounts, total_idr = await compute_account_balances(include_archived=False)
+    for a in accounts:
+        a["balance_formatted"] = format_idr(int(a["balance_idr"]))
+    categories = await list_categories(include_archived=False)
+    report = await compute_monthly_report(period)
+    report["total_income_formatted"] = format_idr(report["total_income_idr"])
+    report["total_expense_formatted"] = format_idr(report["total_expense_idr"])
+    report["net_formatted"] = format_idr(report["net_idr"])
+    recent = await get_recent_transactions(limit=12)
+    for r in recent:
+        r["amount_formatted"] = format_idr(int(r["amount_idr"]))
+    return {
+        "status": "ok",
+        "total_balance_idr": total_idr,
+        "total_balance_formatted": format_idr(total_idr),
+        "accounts": accounts,
+        "categories": categories,
+        "report": report,
+        "recent_transactions": recent,
+    }
+
+
+@mobile_router.post("/finance/transactions")
+async def mobile_finance_record_txn(
+    body: MobileFinanceTxnRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.finance_engine import format_idr, parse_strict_amount, record_transaction
+    import secrets as _sec
+    import time as _t
+
+    try:
+        amt = parse_strict_amount(str(body.amount_raw))
+        if body.kind not in ("income", "expense", "transfer"):
+            raise ValueError("Jenis transaksi harus income, expense, atau transfer.")
+        if body.kind == "transfer" and (not body.to_account_id or int(body.to_account_id) == int(body.account_id)):
+            raise ValueError("Akun tujuan transfer harus berbeda.")
+        if body.kind in ("income", "expense") and not body.category_id:
+            raise ValueError("Kategori wajib dipilih.")
+        ref = f"mob_{int(_t.time() * 1000)}_{_sec.token_hex(3)}"
+        row, created = await record_transaction(
+            kind=body.kind,
+            amount_idr=amt,
+            account_id=int(body.account_id),
+            to_account_id=int(body.to_account_id) if body.to_account_id else None,
+            category_id=int(body.category_id) if body.category_id else None,
+            note=body.note,
+            source="web",
+            source_ref=ref,
+        )
+        row["amount_formatted"] = format_idr(int(row["amount_idr"]))
+        return {"status": "ok", "transaction": row, "created": created}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@mobile_router.get("/agenda")
+async def mobile_get_agenda(
+    range_spec: str = "hari ini",
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.api.routes import render_local_agenda_text
+    agenda_text = await render_local_agenda_text(range_spec)
+    schedules = await db.list_schedules_v2(include_all=False)
+    serialized = await _serialize_schedules(schedules, limit=25)
+    return {"agenda_text": agenda_text, "schedules": serialized}
+
+
+class MobileTodoCreateRequest(BaseModel):
+    title: str
+    priority: str = "MEDIUM"
+    project: str = "General"
+
+
+class MobileScheduleCreateRequest(BaseModel):
+    title: str
+    mode: str = "single"
+    kind: str = "reminder"
+    freq: str = "once"
+    start_time: str = "07:00"
+    end_time: Optional[str] = None
+    anchor_date: Optional[str] = None
+    by_weekday: Optional[List[int]] = None
+    by_monthday: Optional[List[int]] = None
+    interval: int = 1
+    lead_minutes: Optional[int] = None
+    nag_interval_min: int = 10
+    nag_max: int = 6
+
+
+class MobileScheduleStatusRequest(BaseModel):
+    status: str
+
+
+class MobilePushConfigRequest(BaseModel):
+    ntfy_url: Optional[str] = None
+    ntfy_token: Optional[str] = None
+    ntfy_enabled: Optional[bool] = None
+    test_push: bool = False
+
+
+@mobile_router.get("/todos")
+async def mobile_list_todos(
+    include_done: bool = True,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    todos = await db.list_todos(include_done=include_done)
+    return {"status": "ok", "todos": todos}
+
+
+@mobile_router.post("/todos")
+async def mobile_create_todo(
+    req: MobileTodoCreateRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    clean_title = (req.title or "").strip()[:200]
+    if not clean_title:
+        raise HTTPException(status_code=422, detail="Judul To-Do tidak boleh kosong.")
+    tid = await db.add_todo(title=clean_title, project=req.project, priority=req.priority)
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "todo_created", "todo_id": tid})
+    return {"status": "created", "todo_id": tid}
+
+
+@mobile_router.api_route("/todos/{todo_id}/toggle", methods=["PATCH", "POST"])
+async def mobile_toggle_todo(
+    todo_id: int,
+    done: bool = True,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    ok = await db.set_todo_done(todo_id, done)
+    if not ok:
+        raise HTTPException(status_code=404, detail="To-Do tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "todo_toggled", "todo_id": todo_id, "done": done})
+    return {"status": "ok", "todo_id": todo_id, "done": done}
+
+
+@mobile_router.delete("/todos/{todo_id}")
+async def mobile_delete_todo(
+    todo_id: int,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    ok = await db.delete_todo(todo_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="To-Do tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "todo_deleted", "todo_id": todo_id})
+    return {"status": "deleted", "todo_id": todo_id}
+
+
+@mobile_router.post("/schedules")
+async def mobile_create_schedule(
+    req: MobileScheduleCreateRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.schedule_engine import ScheduleRule, compute_next_occurrences, format_rule_summary_id
+
+    now_local = datetime.datetime.now(LOCAL_TZ)
+    today_str = now_local.date().isoformat()
+    freq = (req.freq or ("once" if req.mode == "single" else "daily")).strip().lower()
+    if req.mode == "single":
+        freq = "once"
+
+    anchor = (req.anchor_date or "").strip() or today_str
+    by_wd = req.by_weekday
+    if freq == "weekly" and not by_wd:
+        by_wd = [0, 1, 2, 3, 4]
+
+    try:
+        rule = ScheduleRule(
+            kind=(req.kind or "reminder").strip().lower(),
+            title=req.title,
+            freq=freq,
+            interval=max(1, min(int(req.interval), 365)),
+            by_weekday=by_wd if freq == "weekly" else None,
+            by_monthday=req.by_monthday if freq == "monthly" else None,
+            start_time=(req.start_time or "07:00").strip(),
+            end_time=(req.end_time or "").strip() or None,
+            lead_minutes=req.lead_minutes,
+            nag_interval_min=max(1, min(int(req.nag_interval_min), 240)),
+            nag_max=max(1, min(int(req.nag_max), 30)),
+            anchor_date=anchor,
+        )
+    except Exception as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    next_list = compute_next_occurrences(rule, now_utc, limit=1, include_equal=True)
+    if not next_list:
+        raise HTTPException(status_code=400, detail="Waktu jadwal yang dipilih sudah lewat.")
+    next_utc_str = next_list[0].strftime("%Y-%m-%d %H:%M:%S")
+
+    rid = await db.create_schedule_v2(
+        user_id=auth["device_id"],
+        rule_dict=rule.model_dump(),
+        next_fire_utc_str=next_utc_str,
+        delivery_platform="mobile",
+        global_owner_id=GLOBAL_OWNER_ID,
+    )
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "schedule_created", "reminder_id": rid})
+    return {
+        "status": "created",
+        "reminder_id": rid,
+        "next_fire_at": next_utc_str,
+        "summary": format_rule_summary_id(rule),
+    }
+
+
+@mobile_router.api_route("/schedules/{reminder_id}/status", methods=["PATCH", "POST"])
+async def mobile_set_schedule_status(
+    reminder_id: int,
+    req: MobileScheduleStatusRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    st = (req.status or "").strip().lower()
+    if st not in ("active", "paused"):
+        raise HTTPException(status_code=400, detail="Status harus active atau paused.")
+    ok = await db.set_schedule_status(reminder_id, st)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    return {"status": st, "reminder_id": reminder_id}
+
+
+@mobile_router.delete("/schedules/{reminder_id}")
+async def mobile_delete_schedule(
+    reminder_id: int,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    ok = await db.set_schedule_status(reminder_id, "deleted")
+    if not ok:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    return {"status": "deleted", "reminder_id": reminder_id}
+
+
+@mobile_router.get("/push/config")
+async def mobile_get_push_config(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    from core.mobile_push import get_push_config
+    cfg = await get_push_config()
+    return {"status": "ok", **cfg}
+
+
+@mobile_router.post("/push/config")
+async def mobile_save_push_config(
+    req: MobilePushConfigRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.mobile_push import get_push_config, send_ntfy_push
+
+    if req.ntfy_url is not None:
+        clean_url = req.ntfy_url.strip()
+        if clean_url and not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+            raise HTTPException(status_code=400, detail="ntfy URL harus diawali http:// atau https://")
+        await db.set_state("mobile_ntfy_url", clean_url)
+    if req.ntfy_token is not None:
+        await db.set_state("mobile_ntfy_token", req.ntfy_token.strip())
+    if req.ntfy_enabled is not None:
+        await db.set_state("mobile_ntfy_enabled", "1" if req.ntfy_enabled else "0")
+
+    cfg = await get_push_config()
+    test_result = None
+    if req.test_push:
+        ok, detail = await send_ntfy_push(
+            title=f"{BOT_NAME} • Test Push",
+            body=f"Push instan ntfy berhasil tersambung ke server {BOT_NAME}.",
+            priority="default",
+        )
+        test_result = {"ok": ok, "detail": detail}
+    return {"status": "ok", **cfg, "test_result": test_result}
+
+
+@mobile_router.get("/events/stream")
+async def mobile_events_stream(
+    request: Request,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.mobile_push import subscribe_mobile_events, unsubscribe_mobile_events
+
+    q = subscribe_mobile_events()
+
+    async def event_generator():
+        try:
+            yield f"event: ready\ndata: {json.dumps({'status': 'connected', 'device_id': auth['device_id']})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=25.0)
+                    yield f"event: message\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            unsubscribe_mobile_events(q)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@mobile_router.post("/agenda/{reminder_id}/done")
+async def mobile_done_agenda(
+    reminder_id: int,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    occs = await db.get_active_occurrences_for_snooze_or_done(reminder_id)
+    if occs:
+        await db.ack_occurrence_done(occs[0]["occurrence_id"])
+    else:
+        ok = await db.set_schedule_status(reminder_id, "completed")
+        if not ok:
+            raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    return {"status": "done", "reminder_id": reminder_id}
+
+
+@mobile_router.post("/agenda/{reminder_id}/snooze")
+async def mobile_snooze_agenda(
+    reminder_id: int,
+    req: MobileAgendaSnoozeRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.scheduler import parse_time_input, utc_to_str
+    snz_utc, _ = parse_time_input(f"{req.duration} snooze")
+    occs = await db.get_active_occurrences_for_snooze_or_done(reminder_id)
+    if not occs:
+        raise HTTPException(status_code=400, detail="Tidak ada kemunculan aktif untuk di-snooze.")
+    await db.snooze_occurrence(occs[0]["occurrence_id"], utc_to_str(snz_utc))
+    return {"status": "snoozed", "reminder_id": reminder_id}
+
+
+class MobileProactiveRuleCreateRequest(BaseModel):
+    name: str
+    trigger_type: str = "schedule"
+    time_hhmm: Optional[str] = None
+    weekdays: List[int] = []
+    idle_hours: Optional[float] = None
+    context_prompt: str
+    include_briefing_card: bool = False
+    enabled: bool = True
+
+
+class MobileProactiveRuleToggleRequest(BaseModel):
+    enabled: Optional[bool] = None
+
+
+@mobile_router.get("/proactive-rules")
+async def mobile_list_proactive_rules(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    return {"rules": await db.list_proactive_rules()}
+
+
+@mobile_router.post("/proactive-rules")
+async def mobile_create_proactive_rule(
+    req: MobileProactiveRuleCreateRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        rule = await db.create_proactive_rule(
+            name=req.name,
+            trigger_type=req.trigger_type,
+            context_prompt=req.context_prompt,
+            time_hhmm=req.time_hhmm,
+            weekdays=req.weekdays,
+            idle_hours=req.idle_hours,
+            include_briefing_card=req.include_briefing_card,
+            enabled=req.enabled,
+        )
+        return {"status": "ok", "rule": rule}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@mobile_router.post("/proactive-rules/{rule_id}/toggle")
+async def mobile_toggle_proactive_rule(
+    rule_id: int,
+    req: Optional[MobileProactiveRuleToggleRequest] = None,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    rule = await db.toggle_proactive_rule(rule_id, enabled=(req.enabled if req else None))
+    if not rule:
+        raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    return {"status": "ok", "rule": rule}
+
+
+@mobile_router.post("/proactive-rules/{rule_id}/test")
+async def mobile_test_proactive_rule(
+    rule_id: int,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.scheduler import execute_proactive_rule_by_id
+    res = await execute_proactive_rule_by_id(rule_id, force_test=True)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    return res
+
+
+@mobile_router.delete("/proactive-rules/{rule_id}")
+async def mobile_delete_proactive_rule(
+    rule_id: int,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        ok = await db.delete_proactive_rule(rule_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        return {"status": "deleted", "rule_id": rule_id}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))

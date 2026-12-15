@@ -262,10 +262,128 @@ async def init_db():
                 platform          TEXT NOT NULL,
                 target_id         TEXT NOT NULL,
                 content           TEXT NOT NULL,
+                meta_json         TEXT NOT NULL DEFAULT '{}',
                 delivered         INTEGER DEFAULT 0,
+                desktop_delivered INTEGER NOT NULL DEFAULT 0,
+                mobile_delivered  INTEGER NOT NULL DEFAULT 0,
                 created_at        TEXT NOT NULL
             )
         ''')
+
+        async with conn.execute("PRAGMA table_info(outbox)") as cur_outbox:
+            outbox_cols = [row["name"] for row in await cur_outbox.fetchall()]
+        if "meta_json" not in outbox_cols:
+            await conn.execute("ALTER TABLE outbox ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+        if "desktop_delivered" not in outbox_cols:
+            await conn.execute("ALTER TABLE outbox ADD COLUMN desktop_delivered INTEGER NOT NULL DEFAULT 0")
+            await conn.execute("UPDATE outbox SET desktop_delivered = 1")
+        if "mobile_delivered" not in outbox_cols:
+            await conn.execute("ALTER TABLE outbox ADD COLUMN mobile_delivered INTEGER NOT NULL DEFAULT 0")
+            await conn.execute("UPDATE outbox SET mobile_delivered = 1")
+
+        # 8b. Mobile Device Tokens & Notification Sync
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS mobile_tokens (
+                token_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id    TEXT UNIQUE NOT NULL,
+                device_name  TEXT NOT NULL,
+                token_hash   TEXT UNIQUE NOT NULL,
+                created_at   TEXT NOT NULL,
+                last_seen_at TEXT,
+                revoked_at   TEXT
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS mobile_notifications (
+                notif_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id        TEXT NOT NULL,
+                package_name     TEXT NOT NULL,
+                app_label        TEXT NOT NULL,
+                title            TEXT NOT NULL,
+                body             TEXT NOT NULL,
+                posted_at_ms     INTEGER NOT NULL,
+                post_hash        TEXT UNIQUE NOT NULL,
+                priority         TEXT NOT NULL DEFAULT 'normal',
+                is_important     INTEGER NOT NULL DEFAULT 0,
+                summary          TEXT,
+                category         TEXT,
+                triaged_at       TEXT,
+                surfaced_to_user INTEGER NOT NULL DEFAULT 0,
+                created_at       TEXT NOT NULL
+            )
+        ''')
+        await conn.execute('''
+            CREATE INDEX IF NOT EXISTS idx_mobile_notif_imp
+            ON mobile_notifications(is_important, surfaced_to_user, posted_at_ms DESC)
+        ''')
+
+        # 8c. Proactive AI Check-in Rules (Toggleable built-ins & custom LLM rules)
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS proactive_rules (
+                rule_id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                global_owner_id        TEXT NOT NULL DEFAULT 'owner_default',
+                slug                   TEXT UNIQUE,
+                name                   TEXT NOT NULL,
+                trigger_type           TEXT NOT NULL CHECK (trigger_type IN ('schedule','idle')),
+                time_hhmm              TEXT,
+                weekdays_json          TEXT NOT NULL DEFAULT '[]',
+                idle_hours             REAL,
+                context_prompt         TEXT NOT NULL,
+                include_briefing_card  INTEGER NOT NULL DEFAULT 0,
+                enabled                INTEGER NOT NULL DEFAULT 1,
+                is_builtin             INTEGER NOT NULL DEFAULT 0,
+                last_fired_at          TEXT,
+                created_at             TEXT NOT NULL
+            )
+        ''')
+        builtin_rules = [
+            (
+                "builtin_morning_briefing",
+                "Briefing Pagi (07:00)",
+                "schedule",
+                "07:00",
+                "[]",
+                None,
+                "Saat ini jam 7 pagi. Sapa Owner singkat 1-2 kalimat sesuai kepribadian dan gaya bicaramu, ingatkan sarapan, serta beri pengantar ringkas sebelum daftar agenda.",
+                1,
+                1,
+                1,
+                now,
+            ),
+            (
+                "builtin_night_sleep",
+                "Pengingat Tidur (23:00)",
+                "schedule",
+                "23:00",
+                "[]",
+                None,
+                "Saat ini jam 11 malam. Ingatkan Owner untuk segera beristirahat dan tidur sesuai kepribadianmu. Singkat, 1-2 kalimat.",
+                0,
+                1,
+                1,
+                now,
+            ),
+            (
+                "builtin_idle_checkin",
+                "Sapaan Saat Lama Tak Chat (6 Jam)",
+                "idle",
+                None,
+                "[]",
+                6.0,
+                "Owner sudah lama tidak memberi kabar atau chat selama {hours} jam. Sapa dan cari tahu kabarnya secara alami sesuai kepribadianmu (1-2 kalimat).",
+                0,
+                1,
+                1,
+                now,
+            ),
+        ]
+        await conn.executemany('''
+            INSERT OR IGNORE INTO proactive_rules (
+                global_owner_id, slug, name, trigger_type, time_hhmm, weekdays_json,
+                idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', [(GLOBAL_OWNER_ID, *r) for r in builtin_rules])
 
         # 9. Audit Log (Append-Only Hash Chain -> SI-8)
         await conn.execute('''
@@ -1295,33 +1413,45 @@ async def retry_memory_extraction_job(
         await conn.close()
 
 
-async def load_owner_history(
+async def load_owner_history_with_ids(
     global_owner_id: str,
     limit: int = 10,
     persona_slug: Optional[str] = None,
-) -> List[Tuple[str, str]]:
+) -> List[Dict[str, Any]]:
     conn = await get_db()
     try:
         if persona_slug:
             clean_slug = persona_slug.strip().lower()
             query = '''
-                SELECT role, content FROM messages
+                SELECT id, role, content, timestamp FROM messages
                 WHERE global_owner_id=? AND persona_slug=?
                 ORDER BY id DESC LIMIT ?
             '''
             params = (global_owner_id, clean_slug, limit)
         else:
             query = '''
-                SELECT role, content FROM messages
+                SELECT id, role, content, timestamp FROM messages
                 WHERE global_owner_id=?
                 ORDER BY id DESC LIMIT ?
             '''
             params = (global_owner_id, limit)
         async with conn.execute(query, params) as cursor:
             rows = await cursor.fetchall()
-            return [(r["role"], r["content"]) for r in reversed(rows)]
+            return [
+                {"id": int(r["id"]), "role": r["role"], "content": r["content"], "timestamp": r["timestamp"]}
+                for r in reversed(rows)
+            ]
     finally:
         await conn.close()
+
+
+async def load_owner_history(
+    global_owner_id: str,
+    limit: int = 10,
+    persona_slug: Optional[str] = None,
+) -> List[Tuple[str, str]]:
+    rows = await load_owner_history_with_ids(global_owner_id, limit=limit, persona_slug=persona_slug)
+    return [(r["role"], r["content"]) for r in rows]
 
 
 async def fetch_unsummarized_owner_messages(
@@ -1534,16 +1664,60 @@ async def delete_state(key: str):
 # ==========================================
 # OUTBOX (PROACTIVE DELIVERY QUEUE)
 # ==========================================
-async def enqueue_outbox(platform: str, target_id: str, content: str):
-    conn = await get_db()
+def _parse_outbox_meta(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
     try:
-        await conn.execute('''
-            INSERT INTO outbox (platform, target_id, content, delivered, created_at)
-            VALUES (?, ?, ?, 0, ?)
-        ''', (platform, str(target_id), content, utc_now_str()))
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+async def enqueue_outbox(
+    platform: str,
+    target_id: str,
+    content: str,
+    meta: Optional[Dict[str, Any]] = None,
+    publish_sse: bool = True,
+) -> int:
+    meta_dict = dict(meta or {})
+    meta_str = json.dumps(meta_dict, ensure_ascii=False)
+    conn = await get_db()
+    outbox_id = 0
+    try:
+        cur = await conn.execute('''
+            INSERT INTO outbox (platform, target_id, content, meta_json, delivered, desktop_delivered, mobile_delivered, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, 0, ?)
+        ''', (platform, str(target_id), content, meta_str, utc_now_str()))
+        outbox_id = int(cur.lastrowid or 0)
         await conn.commit()
     finally:
         await conn.close()
+    if publish_sse:
+        try:
+            from core.mobile_push import publish_mobile_event
+            ev_type = "proactive_popup" if meta_dict.get("popup") and meta_dict.get("kind") != "reminder" else "outbox"
+            payload: Dict[str, Any] = {
+                "type": ev_type,
+                "outbox_id": outbox_id,
+                "platform": platform,
+                "title": str(meta_dict.get("title") or "MyPrivateBot"),
+                "body": (content or "")[:600],
+                "popup": bool(meta_dict.get("popup", False)),
+            }
+            if meta_dict.get("kind"):
+                payload["kind"] = str(meta_dict["kind"])
+            if meta_dict.get("reminder_id") is not None:
+                payload["reminder_id"] = meta_dict["reminder_id"]
+            if meta_dict.get("rule_id") is not None:
+                payload["rule_id"] = meta_dict["rule_id"]
+            publish_mobile_event(payload)
+        except Exception:
+            pass
+    return outbox_id
 
 
 async def fetch_and_mark_outbox(
@@ -1573,6 +1747,61 @@ async def fetch_and_mark_outbox(
             )
             await conn.commit()
 
+        return rows
+    finally:
+        await conn.close()
+
+
+async def fetch_and_mark_desktop_outbox(limit: int = 10) -> List[Dict[str, Any]]:
+    limit = max(1, min(int(limit), 50))
+    conn = await get_db()
+    try:
+        async with conn.execute('''
+            SELECT id, platform, target_id, content, meta_json, created_at
+            FROM outbox
+            WHERE desktop_delivered=0
+            ORDER BY id ASC
+            LIMIT ?
+        ''', (limit,)) as cursor:
+            rows = []
+            for r in await cursor.fetchall():
+                d = dict(r)
+                d["meta"] = _parse_outbox_meta(d.get("meta_json"))
+                rows.append(d)
+        if rows:
+            ids = [r["id"] for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            await conn.execute(f"UPDATE outbox SET desktop_delivered=1 WHERE id IN ({placeholders})", ids)
+            await conn.commit()
+        return rows
+    finally:
+        await conn.close()
+
+
+async def fetch_and_mark_mobile_outbox(limit: int = 10) -> List[Dict[str, Any]]:
+    limit = max(1, min(int(limit), 50))
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            """
+            SELECT id, platform, target_id, content, meta_json, created_at
+            FROM outbox
+            WHERE mobile_delivered=0
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ) as cur:
+            rows = []
+            for r in await cur.fetchall():
+                d = dict(r)
+                d["meta"] = _parse_outbox_meta(d.get("meta_json"))
+                rows.append(d)
+        if rows:
+            ids = [r["id"] for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            await conn.execute(f"UPDATE outbox SET mobile_delivered=1 WHERE id IN ({placeholders})", ids)
+            await conn.commit()
         return rows
     finally:
         await conn.close()
@@ -3291,3 +3520,403 @@ async def reset_builtin_persona(
         details={"slug": clean_slug},
     )
     return await get_persona(clean_slug)
+
+
+# ==========================================
+# MOBILE DEVICE TOKENS & NOTIFICATION TRIAGE
+# ==========================================
+async def issue_mobile_device_token(
+    device_id: str,
+    device_name: str,
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> str:
+    clean_dev = (device_id or "").strip()[:80] or f"android_{secrets.token_hex(4)}"
+    clean_name = (device_name or "").strip()[:80] or "Android Device"
+    raw_token = f"mpb_mob_{secrets.token_urlsafe(36)}"
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = utc_now_str()
+
+    conn = await get_db()
+    try:
+        await conn.execute(
+            """
+            INSERT INTO mobile_tokens (device_id, device_name, token_hash, created_at, last_seen_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, NULL)
+            ON CONFLICT(device_id) DO UPDATE SET
+                device_name=excluded.device_name,
+                token_hash=excluded.token_hash,
+                created_at=excluded.created_at,
+                last_seen_at=excluded.last_seen_at,
+                revoked_at=NULL
+            """,
+            (clean_dev, clean_name, token_hash, now, now),
+        )
+        await conn.execute(
+            """
+            INSERT INTO principals (platform, external_id, global_owner_id, trust_level, verified_at)
+            VALUES ('mobile', ?, ?, 'owner', ?)
+            ON CONFLICT(platform, external_id) DO UPDATE SET
+                global_owner_id=excluded.global_owner_id,
+                trust_level='owner',
+                verified_at=excluded.verified_at
+            """,
+            (clean_dev, global_owner_id, now),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+    await write_audit_log("system", "mobile_token_issued", clean_dev, {"device_name": clean_name})
+    return raw_token
+
+
+async def verify_mobile_bearer_token(raw_token: str) -> Optional[Dict[str, Any]]:
+    clean = (raw_token or "").strip()
+    if not clean:
+        return None
+    token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    now = utc_now_str()
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            "SELECT token_id, device_id, device_name, created_at FROM mobile_tokens WHERE token_hash=? AND revoked_at IS NULL",
+            (token_hash,),
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        await conn.execute("UPDATE mobile_tokens SET last_seen_at=? WHERE token_id=?", (now, row["token_id"]))
+        await conn.commit()
+        return dict(row)
+    finally:
+        await conn.close()
+
+
+async def list_mobile_devices() -> List[Dict[str, Any]]:
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            "SELECT token_id, device_id, device_name, created_at, last_seen_at, revoked_at FROM mobile_tokens ORDER BY token_id DESC"
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+
+
+async def revoke_mobile_device_token(device_id: str) -> bool:
+    now = utc_now_str()
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            "UPDATE mobile_tokens SET revoked_at=? WHERE device_id=? AND revoked_at IS NULL",
+            (now, device_id),
+        )
+        await conn.commit()
+        return cur.rowcount > 0
+    finally:
+        await conn.close()
+
+
+async def store_mobile_notifications(device_id: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    now = utc_now_str()
+    inserted: List[Dict[str, Any]] = []
+    conn = await get_db()
+    try:
+        for item in items:
+            pkg = str(item.get("package_name") or "").strip()[:120]
+            app_lbl = str(item.get("app_label") or pkg or "Unknown").strip()[:80]
+            title = str(item.get("title") or "").strip()[:200]
+            body = str(item.get("body") or "").strip()[:1200]
+            posted_ms = int(item.get("posted_at_ms") or int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000))
+            if not pkg or (not title and not body):
+                continue
+            bucket = posted_ms // 180000
+            raw_sig = f"{pkg}|{title}|{body}|{bucket}".encode("utf-8")
+            post_hash = hashlib.sha256(raw_sig).hexdigest()
+            cur = await conn.execute(
+                """
+                INSERT OR IGNORE INTO mobile_notifications
+                (device_id, package_name, app_label, title, body, posted_at_ms, post_hash, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (device_id, pkg, app_lbl, title, body, posted_ms, post_hash, now),
+            )
+            if cur.rowcount > 0:
+                inserted.append(
+                    {
+                        "notif_id": cur.lastrowid,
+                        "device_id": device_id,
+                        "package_name": pkg,
+                        "app_label": app_lbl,
+                        "title": title,
+                        "body": body,
+                        "posted_at_ms": posted_ms,
+                    }
+                )
+        await conn.commit()
+    finally:
+        await conn.close()
+    return inserted
+
+
+async def update_mobile_notification_triage(
+    notif_id: int,
+    priority: str,
+    is_important: bool,
+    summary: str,
+    category: str = "general",
+) -> None:
+    now = utc_now_str()
+    conn = await get_db()
+    try:
+        await conn.execute(
+            """
+            UPDATE mobile_notifications
+            SET priority=?, is_important=?, summary=?, category=?, triaged_at=?
+            WHERE notif_id=?
+            """,
+            (
+                (priority or "normal")[:24],
+                1 if is_important else 0,
+                (summary or "")[:500],
+                (category or "general")[:40],
+                now,
+                int(notif_id),
+            ),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+
+async def list_mobile_notifications(
+    only_important: bool = False,
+    unsurfaced_only: bool = False,
+    limit: int = 30,
+) -> List[Dict[str, Any]]:
+    limit = max(1, min(int(limit), 100))
+    where = []
+    if only_important:
+        where.append("is_important=1")
+    if unsurfaced_only:
+        where.append("surfaced_to_user=0")
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            f"""
+            SELECT notif_id, device_id, package_name, app_label, title, body, posted_at_ms,
+                   priority, is_important, summary, category, triaged_at, surfaced_to_user, created_at
+            FROM mobile_notifications
+            {clause}
+            ORDER BY posted_at_ms DESC, notif_id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+
+
+async def mark_mobile_notifications_surfaced(notif_ids: List[int]) -> int:
+    clean_ids = [int(i) for i in notif_ids if int(i) > 0]
+    if not clean_ids:
+        return 0
+    placeholders = ",".join("?" for _ in clean_ids)
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            f"UPDATE mobile_notifications SET surfaced_to_user=1 WHERE notif_id IN ({placeholders})",
+            clean_ids,
+        )
+        await conn.commit()
+        return cur.rowcount
+    finally:
+        await conn.close()
+
+
+# ==========================================
+# PROACTIVE AI CHECK-IN RULES CRUD
+# ==========================================
+def _deserialize_proactive_rule(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    try:
+        w = json.loads(d.get("weekdays_json") or "[]")
+        d["weekdays"] = sorted({int(x) for x in w if isinstance(x, int) or (str(x).isdigit() and 0 <= int(x) <= 6)})
+    except Exception:
+        d["weekdays"] = []
+    d["include_briefing_card"] = bool(d.get("include_briefing_card"))
+    d["enabled"] = bool(d.get("enabled"))
+    d["is_builtin"] = bool(d.get("is_builtin"))
+    return d
+
+
+def _validate_proactive_rule_fields(
+    trigger_type: str,
+    time_hhmm: Optional[str],
+    weekdays: Optional[List[int]],
+    idle_hours: Optional[float],
+    context_prompt: str,
+) -> Dict[str, Any]:
+    ttype = (trigger_type or "").strip().lower()
+    if ttype not in ("schedule", "idle"):
+        raise ValueError("trigger_type harus 'schedule' atau 'idle'.")
+    ctx = (context_prompt or "").strip()
+    if not ctx:
+        raise ValueError("Konteks prompt LLM tidak boleh kosong.")
+
+    clean_hhmm: Optional[str] = None
+    clean_weekdays: List[int] = []
+    clean_idle: Optional[float] = None
+
+    if ttype == "schedule":
+        raw_t = (time_hhmm or "").strip()
+        if not raw_t or ":" not in raw_t:
+            raise ValueError("Format jam harus HH:MM (contoh: 08:30).")
+        parts = raw_t.split(":")
+        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+            raise ValueError("Format jam harus HH:MM.")
+        hh, mm = int(parts[0]), int(parts[1])
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            raise ValueError("Jam harus antara 00:00 sampai 23:59.")
+        clean_hhmm = f"{hh:02d}:{mm:02d}"
+        if weekdays:
+            clean_weekdays = sorted({int(x) for x in weekdays if 0 <= int(x) <= 6})
+    else:
+        if idle_hours is None or float(idle_hours) <= 0:
+            raise ValueError("idle_hours harus lebih dari 0.")
+        clean_idle = round(float(idle_hours), 2)
+
+    return {
+        "trigger_type": ttype,
+        "time_hhmm": clean_hhmm,
+        "weekdays": clean_weekdays,
+        "idle_hours": clean_idle,
+        "context_prompt": ctx,
+    }
+
+
+async def list_proactive_rules() -> List[Dict[str, Any]]:
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            """
+            SELECT * FROM proactive_rules
+            WHERE global_owner_id=?
+            ORDER BY is_builtin DESC, rule_id ASC
+            """,
+            (GLOBAL_OWNER_ID,),
+        ) as cur:
+            return [_deserialize_proactive_rule(r) for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+
+
+async def get_proactive_rule(rule_id: int) -> Optional[Dict[str, Any]]:
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            "SELECT * FROM proactive_rules WHERE rule_id=? AND global_owner_id=?",
+            (int(rule_id), GLOBAL_OWNER_ID),
+        ) as cur:
+            row = await cur.fetchone()
+            return _deserialize_proactive_rule(row) if row else None
+    finally:
+        await conn.close()
+
+
+async def create_proactive_rule(
+    name: str,
+    trigger_type: str,
+    context_prompt: str,
+    time_hhmm: Optional[str] = None,
+    weekdays: Optional[List[int]] = None,
+    idle_hours: Optional[float] = None,
+    include_briefing_card: bool = False,
+    enabled: bool = True,
+) -> Dict[str, Any]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Nama aturan check-in tidak boleh kosong.")
+    validated = _validate_proactive_rule_fields(
+        trigger_type, time_hhmm, weekdays, idle_hours, context_prompt
+    )
+    now = utc_now_str()
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            """
+            INSERT INTO proactive_rules (
+                global_owner_id, slug, name, trigger_type, time_hhmm, weekdays_json,
+                idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at
+            )
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                GLOBAL_OWNER_ID,
+                clean_name[:120],
+                validated["trigger_type"],
+                validated["time_hhmm"],
+                json.dumps(validated["weekdays"]),
+                validated["idle_hours"],
+                validated["context_prompt"],
+                1 if include_briefing_card else 0,
+                1 if enabled else 0,
+                now,
+            ),
+        )
+        await conn.commit()
+        rid = cur.lastrowid
+    finally:
+        await conn.close()
+    res = await get_proactive_rule(int(rid))
+    assert res is not None
+    return res
+
+
+async def toggle_proactive_rule(rule_id: int, enabled: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+    existing = await get_proactive_rule(rule_id)
+    if not existing:
+        return None
+    new_val = (not existing["enabled"]) if enabled is None else bool(enabled)
+    conn = await get_db()
+    try:
+        await conn.execute(
+            "UPDATE proactive_rules SET enabled=? WHERE rule_id=? AND global_owner_id=?",
+            (1 if new_val else 0, int(rule_id), GLOBAL_OWNER_ID),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+    return await get_proactive_rule(rule_id)
+
+
+async def delete_proactive_rule(rule_id: int) -> bool:
+    existing = await get_proactive_rule(rule_id)
+    if not existing:
+        return False
+    if existing.get("is_builtin"):
+        raise ValueError("Aturan bawaan tidak dapat dihapus, cukup nonaktifkan toggle-nya.")
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            "DELETE FROM proactive_rules WHERE rule_id=? AND global_owner_id=? AND is_builtin=0",
+            (int(rule_id), GLOBAL_OWNER_ID),
+        )
+        await conn.commit()
+        return cur.rowcount > 0
+    finally:
+        await conn.close()
+
+
+async def mark_proactive_rule_fired(rule_id: int, fired_at_utc: Optional[str] = None) -> None:
+    ts = fired_at_utc or utc_now_str()
+    conn = await get_db()
+    try:
+        await conn.execute(
+            "UPDATE proactive_rules SET last_fired_at=? WHERE rule_id=? AND global_owner_id=?",
+            (ts, int(rule_id), GLOBAL_OWNER_ID),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()

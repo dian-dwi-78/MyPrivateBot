@@ -13,6 +13,11 @@ Built from the ground up to run natively on **Windows 10/11**, **Linux / Raspber
   - Manage Discord/Telegram bot tokens, Owner IDs, Gemini API key, branding, and adapter processes (**Start / Stop / Restart**) directly from the Web UI.
 - **Multi-Model Gemini with Automatic Fallback**
   - Configurable primary model (`gemini-3.5-flash-lite` by default) with automatic retry/fallback across candidate models (`gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.0-flash`) on quota (`429`) or availability (`404`/`503`) errors.
+- **Proactive AI Check-ins & Floating Pop-ups (Mobile & Desktop)**
+  - Toggleable built-in check-ins (`07:00` Morning Briefing, `23:00` Rest Reminder, `6h` Idle Check-in) plus custom LLM-context proactive rules (custom schedule `HH:MM` + weekdays or `X` hours idle) managed from both the Web Dashboard (`Schedules`) and the Android Companion app.
+  - Real-time floating pop-up notifications via SSE/WorkManager + `SYSTEM_ALERT_WINDOW` overlay on Android, and centered Tkinter SaaS pop-ups in `desktop_app.py` (Windows & Linux).
+- **Android Companion App (`mobile_android/`)**
+  - Jetpack Compose + Glance home-screen widget styled in Light/Dark Cyan SaaS theme, QR Code pairing (`/v1/dashboard/mobile/qr.svg`), zero-LLM phone notification triage/sync with read acknowledgement, Quick Chat & voice/image composer, **Bersihkan Chat** (UI-only clear keeping DB intact), Approvals, Finance, and Schedules.
 - **Multi-Persona & Stranger Isolation**
   - Built-in presets (`assistant`, `coach`, `engineer`), full JSON import/export, and per-persona conversation histories sharing unified owner memory.
   - Toggleable **Stranger Mode (Canned vs Context-Aware LLM)** keeps unverified users strictly isolated from owner memory and tools.
@@ -63,7 +68,9 @@ MyPrivateBot/
 │   ├── create_shortcut.py   # Windows Desktop shortcut generator
 │   ├── setup.py             # Cross-platform interactive setup wizard
 │   ├── test_core.py         # Automated verification suite
+│   ├── test_mobile_and_proactive.py # Mobile, QR pairing, notification ack & proactive popup tests
 │   └── update.py            # Cross-platform non-destructive updater
+├── mobile_android/          # Android Jetpack Compose Companion App & Glance Widget
 ├── web/
 │   ├── index.html           # Web Control Plane SPA (Light/Dark SaaS UI)
 │   ├── chat.html            # Standalone PWA Focus Chat UI

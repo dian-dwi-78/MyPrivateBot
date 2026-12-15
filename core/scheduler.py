@@ -135,6 +135,67 @@ def _format_canned_choice(
 # ==========================================
 # PHASE 7a DETERMINISTIC SCHEDULER TICK & CATCH-UP (FR-S7, FR-S9, FR-S11, FR-S12)
 # ==========================================
+async def _get_any_owner_principal_id() -> Optional[int]:
+    conn = await db.get_db()
+    try:
+        async with conn.execute(
+            "SELECT principal_id FROM principals WHERE global_owner_id=? AND revoked_at IS NULL ORDER BY principal_id ASC LIMIT 1",
+            (GLOBAL_OWNER_ID,),
+        ) as cur:
+            row = await cur.fetchone()
+            return int(row["principal_id"]) if row else None
+    finally:
+        await conn.close()
+
+
+async def _dispatch_scheduled_reminder(
+    plat: str,
+    target: str,
+    title: str,
+    content: str,
+    persona_slug: str,
+    reminder_id: Optional[int] = None,
+):
+    outbox_id = await db.enqueue_outbox(
+        platform=plat,
+        target_id=target,
+        content=content,
+        meta={
+            "popup": True,
+            "kind": "reminder",
+            "title": title,
+            "reminder_id": reminder_id,
+        },
+        publish_sse=False,
+    )
+    try:
+        pid = await _get_any_owner_principal_id()
+        if pid is not None:
+            await db.save_message(
+                principal_id=pid,
+                role="model",
+                content=content,
+                platform="scheduler",
+                channel_id="scheduler",
+                global_owner_id=GLOBAL_OWNER_ID,
+                source_trust="owner",
+                persona_slug=persona_slug,
+            )
+    except Exception:
+        pass
+    try:
+        from core.mobile_push import emit_mobile_push
+        await emit_mobile_push(
+            event_type="reminder",
+            title=title,
+            body=content,
+            reminder_id=reminder_id,
+            extra={"outbox_id": outbox_id},
+        )
+    except Exception:
+        pass
+
+
 async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -> Dict[str, int]:
     """
     Evaluates all active schedules, lead reminders, snoozed occurrences, and active nags.
@@ -194,7 +255,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                         base_text = f"⚠️ *[Terlambat {mins_late} menit karena sistem baru aktif]*\n{base_text}"
                     if rule.kind == "nag":
                         base_text += f"\n*(Ketik `{PREFIX}done {rid}` jika sudah selesai atau `{PREFIX}snooze 10m` untuk menunda)*"
-                    await db.enqueue_outbox(platform=plat, target_id=target, content=base_text)
+                    await _dispatch_scheduled_reminder(plat, target, r["message"], base_text, p_slug, reminder_id=rid)
                     stats["fired"] += 1
             else:
                 # Overdue > 60 min -> Mark all missed occurrences up to now_utc (FR-S9)
@@ -226,7 +287,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                         txt = _format_canned_choice(reminder_pool, REMINDER_CANNED, msg=r["message"])
                         if mins_late > 2:
                             txt = f"⚠️ *[Terlambat {mins_late} menit]*\n{txt}"
-                        await db.enqueue_outbox(platform=plat, target_id=target, content=txt)
+                        await _dispatch_scheduled_reminder(plat, target, r["message"], txt, p_slug, reminder_id=rid)
                         stats["fired"] += 1
                     fire_dt = cur_missed_dt
                 else:
@@ -272,7 +333,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                 finally:
                     await conn.close()
                 msg_snz = f"**Snooze Selesai [`#{occ['reminder_id']}`] ({p_name}):** Waktunya **{occ['message']}** sekarang."
-                await db.enqueue_outbox(platform=plat, target_id=target, content=msg_snz)
+                await _dispatch_scheduled_reminder(plat, target, occ["message"], msg_snz, p_slug, reminder_id=int(occ["reminder_id"]))
                 stats["snooze_fired"] += 1
             continue
 
@@ -299,7 +360,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                     f"**{occ['message']}** belum dikonfirmasi. "
                     f"*(Ketik `{PREFIX}done {occ['reminder_id']}` jika sudah selesai)*"
                 )
-                await db.enqueue_outbox(platform=plat, target_id=target, content=nag_text)
+                await _dispatch_scheduled_reminder(plat, target, f"Nag: {occ['message']}", nag_text, p_slug, reminder_id=int(occ["reminder_id"]))
                 stats["nagged"] += 1
 
     return stats
@@ -351,34 +412,231 @@ async def sync_calendar_focus_to_busy_mode():
         content = f"**Auto-Focus Sync ({p_name}):** Agenda kalender **{ev_title}** terdeteksi sampai {format_local(end_dt_utc)}. Busy Mode diaktifkan otomatis."
         await db.enqueue_outbox(platform=platform, target_id=target_id, content=content)
 
+async def _build_executive_briefing_card() -> str:
+    agenda_lines, _ = await fetch_today_calendar_events_and_active_focus()
+    unread_cnt = await count_unread_emails()
+    todos = await db.list_todos(include_done=False)
+    schedules = await db.list_schedules_v2(include_all=False)
+    hw = get_system_metrics()
+
+    brief_lines = ["**RINGKASAN EKSEKUTIF PAGI**"]
+    if agenda_lines:
+        brief_lines.append("**Agenda Google Calendar Hari Ini:**\n" + "\n".join(agenda_lines[:5]))
+    else:
+        brief_lines.append("**Agenda Google Calendar:** Kosong / bebas hari ini.")
+
+    if schedules:
+        rem_lines = []
+        for r in schedules[:4]:
+            nf = r.get("next_fire_at") or r.get("remind_at")
+            rem_lines.append(f"- `[{r['id']}]` ({r.get('kind','reminder')}) {format_local(utc_from_str(nf))}: {r['message']}")
+        brief_lines.append("**Jadwal & Pengingat Aktif:**\n" + "\n".join(rem_lines))
+
+    if todos:
+        top_todos = [f"- [{t['priority']}] {t['title']} ({t['project']})" for t in todos[:4]]
+        brief_lines.append("**Fokus Todo Prioritas:**\n" + "\n".join(top_todos))
+
+    if unread_cnt > 0:
+        brief_lines.append(f"**Gmail:** Ada **{unread_cnt} email baru** yang belum dibaca.")
+
+    temp_str = f"{hw['temp_celsius']}°C" if hw["temp_celsius"] else "N/A"
+    brief_lines.append(f"**Kondisi Host Server:** CPU {hw['cpu_percent']}%, RAM {hw['ram_percent']}%, Suhu {temp_str}.")
+    return "\n\n".join(brief_lines)
+
+
+def _render_proactive_context(template: str, gap_hours: Optional[float]) -> str:
+    hours_val = str(max(1, int(round(gap_hours)))) if gap_hours is not None else "beberapa"
+    res = (template or "").strip()
+    if "{hours}" in res:
+        res = res.replace("{hours}", hours_val)
+    return res
+
+
+async def execute_proactive_rule_dict(
+    rule: Dict[str, Any],
+    gap_hours: Optional[float] = None,
+    force_test: bool = False,
+) -> Dict[str, Any]:
+    if not force_test and await is_sleeping():
+        return {"status": "skipped", "reason": "sleep_mode"}
+
+    active_persona = await db.get_active_persona()
+    p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
+    p_prompt = active_persona.get("owner_prompt") or DEFAULT_OWNER_PROMPT
+    p_fallback = active_persona.get("fallback_reply") or "Selamat beraktivitas. Jangan lupa jaga kesehatan."
+
+    eff_gap = gap_hours
+    if eff_gap is None and rule.get("trigger_type") == "idle":
+        eff_gap = float(rule.get("idle_hours") or JEALOUSY_THRESHOLD_HOURS)
+
+    rendered_ctx = _render_proactive_context(rule.get("context_prompt") or "", eff_gap)
+    prompt = f"[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE ({OWNER_NAME}): {rendered_ctx}] [MODE: SHORT]"
+
+    reply_text = ""
+    try:
+        reply, truncated = await llm_provider.generate(
+            system_instruction=p_prompt,
+            history=[],
+            user_prompt=prompt,
+            max_output_tokens=PROACTIVE_MAX_TOKENS,
+        )
+        if reply:
+            reply_text = strip_mode_tag(cut_to_sentence(reply) if truncated else reply).strip()
+    except Exception:
+        traceback.print_exc()
+
+    if not reply_text:
+        if rule.get("trigger_type") == "idle":
+            idle_pool = active_persona.get("idle_canned") or IDLE_CANNED
+            reply_text = _format_canned_choice(
+                idle_pool,
+                IDLE_CANNED,
+                hours=str(max(1, int(round(eff_gap or 6)))),
+            )
+        else:
+            reply_text = p_fallback
+
+    full_msg = reply_text
+    if rule.get("include_briefing_card"):
+        try:
+            card = await _build_executive_briefing_card()
+            full_msg = f"{reply_text}\n\n{card}"
+        except Exception:
+            traceback.print_exc()
+
+    platform, target_id = await get_owner_active_target()
+    owner_principal = await db.resolve_principal(platform, target_id)
+    await db.save_message(
+        principal_id=owner_principal["principal_id"],
+        role="model",
+        content=full_msg,
+        platform=platform,
+        channel_id="dm",
+        global_owner_id=GLOBAL_OWNER_ID,
+        source_trust="owner",
+        persona_slug=p_slug,
+    )
+    outbox_id = await db.enqueue_outbox(
+        platform=platform,
+        target_id=target_id,
+        content=full_msg,
+        meta={
+            "popup": True,
+            "kind": "proactive_ai",
+            "title": rule.get("name") or f"{BOT_NAME} Check-in",
+            "rule_id": rule.get("rule_id"),
+        },
+        publish_sse=False,
+    )
+    try:
+        from core.mobile_push import emit_mobile_push
+        await emit_mobile_push(
+            event_type="proactive_popup",
+            title=str(rule.get("name") or f"{BOT_NAME} Check-in"),
+            body=reply_text,
+            extra={
+                "outbox_id": outbox_id,
+                "popup": True,
+                "kind": "proactive_ai",
+                "rule_id": rule.get("rule_id"),
+            },
+        )
+    except Exception:
+        pass
+
+    if not force_test and rule.get("rule_id") is not None:
+        await db.mark_proactive_rule_fired(int(rule["rule_id"]))
+
+    return {
+        "status": "sent",
+        "rule_id": rule.get("rule_id"),
+        "outbox_id": outbox_id,
+        "title": rule.get("name"),
+        "message": full_msg,
+    }
+
+
+async def execute_proactive_rule_by_id(rule_id: int, force_test: bool = True) -> Optional[Dict[str, Any]]:
+    rule = await db.get_proactive_rule(int(rule_id))
+    if not rule:
+        return None
+    return await execute_proactive_rule_dict(rule, force_test=force_test)
+
+
+async def evaluate_proactive_rules_tick(now_utc: Optional[datetime.datetime] = None) -> int:
+    if await is_sleeping():
+        return 0
+    now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    now_local = now_utc.astimezone(LOCAL_TZ)
+    cur_hhmm = now_local.strftime("%H:%M")
+    cur_date_min = now_local.strftime("%Y-%m-%d %H:%M")
+    cur_weekday = now_local.weekday()
+
+    rules = await db.list_proactive_rules()
+    last_seen_str = await db.get_state("owner_last_seen")
+    last_seen_dt: Optional[datetime.datetime] = None
+    if last_seen_str:
+        try:
+            last_seen_dt = utc_from_str(last_seen_str)
+        except Exception:
+            last_seen_dt = None
+
+    fired_count = 0
+    for rule in rules:
+        if not rule.get("enabled"):
+            continue
+        try:
+            if rule.get("trigger_type") == "schedule":
+                if (rule.get("time_hhmm") or "") != cur_hhmm:
+                    continue
+                wds = rule.get("weekdays") or []
+                if wds and cur_weekday not in wds:
+                    continue
+                lf = rule.get("last_fired_at")
+                if lf:
+                    try:
+                        if utc_from_str(lf).astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M") == cur_date_min:
+                            continue
+                    except Exception:
+                        pass
+                await execute_proactive_rule_dict(rule, force_test=False)
+                fired_count += 1
+
+            elif rule.get("trigger_type") == "idle":
+                if not last_seen_dt:
+                    continue
+                threshold_h = float(rule.get("idle_hours") or JEALOUSY_THRESHOLD_HOURS)
+                gap_hours = (now_utc - last_seen_dt).total_seconds() / 3600.0
+                if gap_hours < threshold_h:
+                    continue
+                lf = rule.get("last_fired_at")
+                if lf:
+                    try:
+                        lf_dt = utc_from_str(lf)
+                        if (now_utc - lf_dt).total_seconds() < threshold_h * 3600.0:
+                            continue
+                    except Exception:
+                        pass
+                await execute_proactive_rule_dict(rule, gap_hours=gap_hours, force_test=False)
+                fired_count += 1
+        except Exception:
+            traceback.print_exc()
+
+    return fired_count
+
+
 async def check_jealousy():
     if await is_sleeping():
         return
-    last_seen_str = await db.get_state("owner_last_seen")
-    if not last_seen_str:
+    active_persona = await db.get_active_persona()
+    if not (active_persona.get("idle_canned") or []):
         return
-    try:
-        last_seen = utc_from_str(last_seen_str)
-        now_utc = datetime.datetime.now(datetime.timezone.utc)
-        gap_hours = (now_utc - last_seen).total_seconds() / 3600
-        if gap_hours < JEALOUSY_THRESHOLD_HOURS:
+    rules = await db.list_proactive_rules()
+    for r in rules:
+        if r.get("slug") == "builtin_idle_checkin" and r.get("enabled"):
+            await execute_proactive_rule_dict(r, force_test=False)
             return
-        sent_str = await db.get_state("jealousy_sent_at")
-        if sent_str:
-            sent_at = utc_from_str(sent_str)
-            if (now_utc - sent_at).total_seconds() < JEALOUSY_THRESHOLD_HOURS * 3600:
-                return
-        active_persona = await db.get_active_persona()
-        p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
-        idle_pool = active_persona.get("idle_canned") or []
-        if not idle_pool:
-            return
-        text = _format_canned_choice(idle_pool, IDLE_CANNED, hours=str(int(gap_hours)))
-        platform, target_id = await get_owner_active_target()
-        await db.enqueue_outbox(platform=platform, target_id=target_id, content=text)
-        await db.set_state("jealousy_sent_at", now_utc.strftime("%Y-%m-%d %H:%M:%S"))
-    except Exception:
-        traceback.print_exc()
+
 
 # ==========================================
 # MORNING EXECUTIVE BRIEFING & PROACTIVE ROUTINE
@@ -386,103 +644,26 @@ async def check_jealousy():
 async def trigger_morning_executive_briefing():
     if await is_sleeping():
         return
-    try:
-        active_persona = await db.get_active_persona()
-        p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
-        p_prompt = active_persona.get("owner_prompt") or DEFAULT_OWNER_PROMPT
-        p_fallback = active_persona.get("fallback_reply") or "Selamat pagi. Jangan lupa sarapan dan cek jadwal hari ini."
+    rules = await db.list_proactive_rules()
+    for r in rules:
+        if r.get("slug") == "builtin_morning_briefing":
+            await execute_proactive_rule_dict(r, force_test=False)
+            return
 
-        agenda_lines, _ = await fetch_today_calendar_events_and_active_focus()
-        unread_cnt = await count_unread_emails()
-        todos = await db.list_todos(include_done=False)
-        schedules = await db.list_schedules_v2(include_all=False)
-        hw = get_system_metrics()
-
-        brief_lines = ["**RINGKASAN EKSEKUTIF PAGI**"]
-        if agenda_lines:
-            brief_lines.append("**Agenda Google Calendar Hari Ini:**\n" + "\n".join(agenda_lines[:5]))
-        else:
-            brief_lines.append("**Agenda Google Calendar:** Kosong / bebas hari ini.")
-
-        if schedules:
-            rem_lines = []
-            for r in schedules[:4]:
-                nf = r.get("next_fire_at") or r.get("remind_at")
-                rem_lines.append(f"- `[{r['id']}]` ({r.get('kind','reminder')}) {format_local(utc_from_str(nf))}: {r['message']}")
-            brief_lines.append("**Jadwal & Pengingat Aktif:**\n" + "\n".join(rem_lines))
-
-        if todos:
-            top_todos = [f"- [{t['priority']}] {t['title']} ({t['project']})" for t in todos[:4]]
-            brief_lines.append("**Fokus Todo Prioritas:**\n" + "\n".join(top_todos))
-
-        if unread_cnt > 0:
-            brief_lines.append(f"**Gmail:** Ada **{unread_cnt} email baru** yang belum dibaca.")
-
-        temp_str = f"{hw['temp_celsius']}°C" if hw["temp_celsius"] else "N/A"
-        brief_lines.append(f"**Kondisi Host Server:** CPU {hw['cpu_percent']}%, RAM {hw['ram_percent']}%, Suhu {temp_str}.")
-
-        structured_card = "\n\n".join(brief_lines)
-        prompt = (
-            "[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE: Saat ini jam 7 pagi. Sapa Owner singkat 1-2 kalimat "
-            "sesuai kepribadian dan gaya bicaramu, ingatkan sarapan, serta beri pengantar ringkas sebelum daftar agenda.] [MODE: SHORT]"
-        )
-        reply, truncated = await llm_provider.generate(
-            system_instruction=p_prompt,
-            history=[],
-            user_prompt=prompt,
-            max_output_tokens=PROACTIVE_MAX_TOKENS
-        )
-        greeting = strip_mode_tag(cut_to_sentence(reply) if (reply and truncated) else (reply or p_fallback))
-        full_msg = f"{greeting}\n\n{structured_card}"
-
-        platform, target_id = await get_owner_active_target()
-        owner_principal = await db.resolve_principal(platform, target_id)
-        await db.save_message(
-            principal_id=owner_principal["principal_id"],
-            role="model",
-            content=full_msg,
-            platform=platform,
-            channel_id="dm",
-            global_owner_id=GLOBAL_OWNER_ID,
-            source_trust="owner",
-            persona_slug=p_slug,
-        )
-        await db.enqueue_outbox(platform=platform, target_id=target_id, content=full_msg)
-    except Exception:
-        traceback.print_exc()
 
 async def trigger_proactive(instruction: str):
     if await is_sleeping():
         return
-    try:
-        active_persona = await db.get_active_persona()
-        p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
-        p_prompt = active_persona.get("owner_prompt") or DEFAULT_OWNER_PROMPT
-
-        prompt = f"[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE: {instruction}] [MODE: SHORT]"
-        reply, truncated = await llm_provider.generate(
-            system_instruction=p_prompt,
-            history=[],
-            user_prompt=prompt,
-            max_output_tokens=PROACTIVE_MAX_TOKENS
-        )
-        if reply:
-            text = strip_mode_tag(cut_to_sentence(reply) if truncated else reply)
-            platform, target_id = await get_owner_active_target()
-            owner_principal = await db.resolve_principal(platform, target_id)
-            await db.save_message(
-                principal_id=owner_principal["principal_id"],
-                role="model",
-                content=text,
-                platform=platform,
-                channel_id="dm",
-                global_owner_id=GLOBAL_OWNER_ID,
-                source_trust="owner",
-                persona_slug=p_slug,
-            )
-            await db.enqueue_outbox(platform=platform, target_id=target_id, content=text)
-    except Exception:
-        traceback.print_exc()
+    await execute_proactive_rule_dict(
+        {
+            "rule_id": None,
+            "name": f"{BOT_NAME} Check-in",
+            "trigger_type": "schedule",
+            "context_prompt": instruction,
+            "include_briefing_card": False,
+        },
+        force_test=True,
+    )
 
 _last_minute_ran: Optional[str] = None
 
@@ -513,18 +694,12 @@ async def proactive_tick():
         except Exception as e:
             print(f"[AUTO-BACKUP ERROR] {e}")
 
-    if now_wib.hour == 7 and now_wib.minute == 0:
-        await trigger_morning_executive_briefing()
-    elif now_wib.hour == 23 and now_wib.minute == 0:
-        await trigger_proactive(
-            f"Saat ini jam 11 malam. Ingatkan {OWNER_NAME} untuk segera beristirahat dengan nada yang sesuai kepribadianmu. Singkat, 1-2 kalimat."
-        )
+    await evaluate_proactive_rules_tick(now_utc)
 
     if now_wib.minute % 5 == 0:
         await sync_calendar_focus_to_busy_mode()
 
     if now_wib.minute % 30 == 0:
-        await check_jealousy()
         await check_unread_important_emails()
         await check_finance_recurring_and_budgets()
 

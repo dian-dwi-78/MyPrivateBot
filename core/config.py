@@ -118,6 +118,8 @@ BUILTIN_GEMINI_MODELS = [
 
 ADAPTER_SERVICE_TOKEN = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()
 ADAPTER_SHARED_SECRET = os.getenv("ADAPTER_SHARED_SECRET", "").strip()
+MOBILE_API_TOKEN = os.getenv("MOBILE_API_TOKEN", "").strip()
+MOBILE_CLIENT_ID = os.getenv("MOBILE_CLIENT_ID", "android-mobile").strip() or "android-mobile"
 DASHBOARD_TOTP_SECRET = os.getenv("DASHBOARD_TOTP_SECRET", "").strip()
 DASHBOARD_SESSION_TTL_SEC = int(os.getenv("DASHBOARD_SESSION_TTL_SEC", "3600"))
 DASHBOARD_NETWORK_POLICY = os.getenv("DASHBOARD_NETWORK_POLICY", "lan").strip().lower() or "lan"

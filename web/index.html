@@ -582,6 +582,28 @@
               <button id="btn-pair-gen" class="primary">+ Buat Pairing Code (5 Menit)</button>
             </div>
             <p id="pair-output" class="mono" style="margin-top: 12px; color: var(--ok);"></p>
+            <div id="pair-qr-wrap" class="inset-panel hidden" style="margin-top: 12px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
+              <img id="pair-qr-img" alt="QR Pairing Android" style="width: 156px; height: 156px; border-radius: 12px; background: #fff; padding: 6px; border: 1px solid var(--border);" />
+              <div style="flex: 1; min-width: 220px;">
+                <div style="font-weight: 700; font-size: 0.92rem;">Pairing Aplikasi Android Companion</div>
+                <div style="font-size: 0.82rem; color: var(--muted); margin-top: 4px;">Buka aplikasi Android -&gt; tab <b>Setup</b> -&gt; <b>Scan QR Code Pairing</b> (atau masukkan kode di atas secara manual).</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Android Companion &amp; Notifikasi HP</h2>
+                <p class="card-subtitle">Perangkat Android tertaut dan ringkasan notifikasi yang belum dibaca.</p>
+              </div>
+              <div class="row">
+                <button id="btn-mob-ack-all" class="icon-btn">Tandai Dibaca</button>
+                <button id="btn-mob-refresh" class="icon-btn">Refresh</button>
+              </div>
+            </div>
+            <div id="mob-devices-list" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;"></div>
+            <div id="mob-notifs-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
           </div>
 
           <div class="card">
@@ -919,7 +941,12 @@
       <!-- TAB 4: WEB CHAT -->
       <div id="tab-chat" class="tab-pane hidden">
         <div class="card">
-          <div class="card-header"><h2>Percakapan Langsung (Memori &amp; Tools Aktif)</h2></div>
+          <div class="card-header">
+            <h2>Percakapan Langsung (Memori &amp; Tools Aktif)</h2>
+            <div class="row">
+              <button id="btn-chat-clear" class="icon-btn">Bersihkan Layar</button>
+            </div>
+          </div>
           <div id="chat-box"></div>
           <div class="row">
             <input type="text" id="chat-input" placeholder="Tulis pesan atau perintah..." />
@@ -1339,6 +1366,94 @@
             <pre id="sched-detail-body" class="mono" style="white-space: pre-wrap; color: var(--muted);"></pre>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Check-in &amp; Pengingat Proaktif AI (LLM)</h2>
+              <p class="card-subtitle">Pesan alami yang dibuat AI dari konteks (briefing 07:00, tidur 23:00, idle 6 jam, atau aturan kustom) lalu dikirim sebagai pop-up Desktop &amp; Mobile.</p>
+            </div>
+            <div class="row">
+              <button id="btn-proactive-toggle-form" class="primary icon-btn">+ Buat Check-in AI</button>
+              <button id="btn-proactive-refresh" class="icon-btn">Refresh</button>
+            </div>
+          </div>
+
+          <div id="proactive-create-box" class="inset-panel hidden" style="margin-bottom: 16px;">
+            <div class="form-grid">
+              <div>
+                <label>Nama Aturan</label>
+                <input id="proactive-name" type="text" placeholder="Contoh: Cek Istirahat Sore" />
+              </div>
+              <div>
+                <label>Tipe Pemicu</label>
+                <select id="proactive-type">
+                  <option value="schedule">Jam &amp; Hari Tertentu (Lokal)</option>
+                  <option value="idle">Jika Tidak Chat Sekian Jam (Idle)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="proactive-schedule-fields" style="margin-top: 10px;">
+              <div class="row" style="gap: 14px; align-items: flex-end; flex-wrap: wrap;">
+                <div style="min-width: 140px;">
+                  <label>Jam (HH:MM)</label>
+                  <input id="proactive-time" type="time" value="21:00" />
+                </div>
+                <div style="flex: 1;">
+                  <label>Hari Aktif (kosong = setiap hari)</label>
+                  <div class="row" style="gap: 10px; flex-wrap: wrap;" id="proactive-weekdays">
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="0" /> Sen</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="1" /> Sel</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="2" /> Rab</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="3" /> Kam</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="4" /> Jum</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="5" /> Sab</label>
+                    <label class="row" style="gap: 4px; margin: 0;"><input type="checkbox" value="6" /> Min</label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="proactive-idle-fields" class="hidden" style="margin-top: 10px;">
+              <label>Durasi Tanpa Chat (Jam, contoh: 6 atau 0.5)</label>
+              <input id="proactive-idle-hours" type="number" step="0.5" min="0.1" value="6" style="max-width: 220px;" />
+            </div>
+
+            <div style="margin-top: 10px;">
+              <label>Konteks Prompt LLM (gunakan {hours} untuk durasi idle)</label>
+              <textarea id="proactive-context" rows="3" placeholder="Contoh: Jam 9 malam. Tanyakan progres kerja hari ini dan ingatkan istirahat dengan gaya santai."></textarea>
+            </div>
+
+            <div class="row" style="justify-content: space-between; margin-top: 12px; flex-wrap: wrap; gap: 10px;">
+              <label class="row" style="gap: 6px; margin: 0;">
+                <input id="proactive-briefing" type="checkbox" />
+                Sertakan kartu Ringkasan Eksekutif (Calendar, Todo, Email, Host)
+              </label>
+              <div class="row" style="gap: 8px;">
+                <button id="btn-proactive-cancel" class="icon-btn">Batal</button>
+                <button id="btn-proactive-save" class="primary icon-btn">Simpan Aturan AI</button>
+              </div>
+            </div>
+            <div id="proactive-form-err" style="color: var(--danger); font-size: 0.84rem; margin-top: 8px;"></div>
+          </div>
+
+          <div id="proactive-rules-status" style="font-size: 0.84rem; color: var(--muted); margin-bottom: 8px;"></div>
+          <div style="overflow-x: auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nama</th>
+                  <th>Pemicu</th>
+                  <th>Konteks LLM</th>
+                  <th>Status</th>
+                  <th style="text-align: right;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-proactive-rules"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1537,7 +1652,8 @@
       document.getElementById("sidebar").classList.remove("open");
 
       if (_logTimer) { clearInterval(_logTimer); _logTimer = null; }
-      if (target === "tab-overview") loadOverview();
+      if (target === "tab-overview") { loadOverview(); loadMobileCompanionPanel(); }
+      if (target === "tab-chat") loadWebChatHistory();
       if (target === "tab-mqtt") loadMqttPage();
       if (target === "tab-approvals") loadApprovalsAndTools();
       if (target === "tab-google") {
@@ -1862,7 +1978,102 @@
       const r = await api("/pairing-codes", "POST");
       document.getElementById("pair-output").textContent =
         "Kode Pairing: " + r.code + " (Berlaku s/d " + r.expires_at + " UTC) -> Ketik: " + botCmdPrefix + "claim " + r.code;
+      const qrWrap = document.getElementById("pair-qr-wrap");
+      const qrImg = document.getElementById("pair-qr-img");
+      if (qrWrap && qrImg) {
+        const base = window.location.origin;
+        qrImg.src = `/v1/dashboard/mobile/qr.svg?code=${encodeURIComponent(r.code)}&server_url=${encodeURIComponent(base)}`;
+        qrWrap.classList.remove("hidden");
+      }
     };
+
+    let cachedMobileNotifIds = [];
+    async function loadMobileCompanionPanel() {
+      const devWrap = document.getElementById("mob-devices-list");
+      const notifWrap = document.getElementById("mob-notifs-list");
+      if (!devWrap || !notifWrap) return;
+      try {
+        const d = await api("/mobile/notifications?only_important=false&limit=25");
+        const devices = d.devices || [];
+        const notifs = d.notifications || [];
+        cachedMobileNotifIds = notifs.map(n => n.notif_id).filter(Boolean);
+
+        devWrap.replaceChildren();
+        if (devices.length === 0) {
+          const sp = document.createElement("span");
+          sp.className = "badge";
+          sp.textContent = "Belum ada perangkat Android terhubung";
+          devWrap.appendChild(sp);
+        } else {
+          devices.forEach(dev => {
+            const chip = document.createElement("div");
+            chip.className = "badge " + (dev.revoked_at ? "danger" : "ok");
+            chip.style.gap = "8px";
+            chip.textContent = `${dev.device_name} (${dev.device_id})${dev.revoked_at ? " [Dicabut]" : ""}`;
+            if (!dev.revoked_at) {
+              const bRev = document.createElement("button");
+              bRev.className = "danger icon-btn";
+              bRev.style.padding = "2px 6px";
+              bRev.style.fontSize = "0.7rem";
+              bRev.textContent = "Cabut";
+              bRev.onclick = async () => {
+                if (!confirm(`Cabut token perangkat ${dev.device_name}?`)) return;
+                await api(`/mobile/tokens/${encodeURIComponent(dev.device_id)}`, "DELETE");
+                loadMobileCompanionPanel();
+              };
+              chip.appendChild(bRev);
+            }
+            devWrap.appendChild(chip);
+          });
+        }
+
+        notifWrap.replaceChildren();
+        if (notifs.length === 0) {
+          const emp = document.createElement("div");
+          emp.style.fontSize = "0.84rem";
+          emp.style.color = "var(--muted)";
+          emp.textContent = "Tidak ada notifikasi HP yang belum dibaca.";
+          notifWrap.appendChild(emp);
+        } else {
+          notifs.forEach(n => {
+            const row = document.createElement("div");
+            row.className = "inset-panel";
+            row.style.padding = "10px 12px";
+            const top = document.createElement("div");
+            top.style.fontSize = "0.78rem";
+            top.style.fontWeight = "700";
+            top.style.color = n.is_important ? "var(--warn)" : "var(--accent)";
+            top.textContent = `[${String(n.priority || "normal").toUpperCase()}] ${n.app_label} • ${n.title || ""}`;
+            const body = document.createElement("div");
+            body.style.fontSize = "0.84rem";
+            body.style.marginTop = "3px";
+            body.textContent = n.summary || n.body || "";
+            row.appendChild(top);
+            row.appendChild(body);
+            notifWrap.appendChild(row);
+          });
+        }
+      } catch (e) {
+        // Non-fatal
+      }
+    }
+    const _btnMobRef = document.getElementById("btn-mob-refresh");
+    if (_btnMobRef) _btnMobRef.onclick = loadMobileCompanionPanel;
+    const _btnMobAck = document.getElementById("btn-mob-ack-all");
+    if (_btnMobAck) {
+      _btnMobAck.onclick = async () => {
+        if (!cachedMobileNotifIds.length) return;
+        const csrfHeaders = csrfToken ? { "X-CSRF-Token": csrfToken, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
+        // Mark surfaced directly via dashboard endpoint or reuse overview refresh
+        await fetch("/v1/dashboard/mobile/notifications/ack", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: csrfHeaders,
+          body: JSON.stringify({ notif_ids: cachedMobileNotifIds }),
+        });
+        loadMobileCompanionPanel();
+      };
+    }
 
     // ================= TAB 2: IOT & MQTT MANAGEMENT =================
     async function loadMqttPage() {
@@ -2246,6 +2457,33 @@
     }
 
     // ================= TAB 4: WEB CHAT =================
+    let webChatPersonaSlug = "assistant";
+    let webChatLatestMsgId = 0;
+
+    async function loadWebChatHistory() {
+      const box = document.getElementById("chat-box");
+      if (!box) return;
+      try {
+        const d = await api("/chat/history?limit=40");
+        webChatPersonaSlug = (d.active_persona && d.active_persona.slug) || "assistant";
+        const latest = Number(d.latest_msg_id || 0);
+        if (latest > webChatLatestMsgId) webChatLatestMsgId = latest;
+        const hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + webChatPersonaSlug) || "0");
+        box.replaceChildren();
+        (d.messages || [])
+          .filter(m => !m.id || Number(m.id) > hideBefore)
+          .forEach(m => appendChatBubble(m.role, m.content));
+      } catch (e) {}
+    }
+
+    document.getElementById("btn-chat-clear").onclick = () => {
+      if (!confirm("Bersihkan tampilan riwayat chat ini? Memori dan data di database tetap aman.")) return;
+      if (webChatLatestMsgId > 0) {
+        localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, String(webChatLatestMsgId));
+      }
+      document.getElementById("chat-box").replaceChildren();
+    };
+
     async function sendChatMessage() {
       const input = document.getElementById("chat-input");
       const text = input.value.trim();
@@ -2255,6 +2493,7 @@
       try {
         const res = await api("/chat", "POST", { text });
         if (res.text) appendChatBubble("model", res.text);
+        loadWebChatHistory();
       } catch (e) {
         appendChatBubble("model", "[Error: " + e.message + "]");
       }
@@ -3722,7 +3961,132 @@
     }
 
     async function loadSchedulesPage() {
-      await Promise.allSettled([loadSchedulesList(), loadAgendaBox()]);
+      await Promise.allSettled([loadSchedulesList(), loadAgendaBox(), loadProactiveRules()]);
+    }
+
+    const _WD_NAMES = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+
+    function formatProactiveTrigger(r) {
+      if (r.trigger_type === "idle") {
+        return `Idle >= ${r.idle_hours || 6} jam tanpa chat`;
+      }
+      const wds = Array.isArray(r.weekdays) ? r.weekdays : [];
+      const dayLabel = wds.length > 0 ? wds.map(d => _WD_NAMES[d] || d).join(", ") : "Setiap hari";
+      return `${dayLabel} • ${r.time_hhmm || "07:00"}`;
+    }
+
+    async function loadProactiveRules() {
+      const tbody = document.getElementById("tbl-proactive-rules");
+      const statusEl = document.getElementById("proactive-rules-status");
+      if (!tbody) return;
+      tbody.replaceChildren();
+      try {
+        const data = await api("/proactive-rules");
+        const rules = data.rules || [];
+        if (rules.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 5;
+          td.style.color = "var(--muted)";
+          td.textContent = "Belum ada aturan check-in proaktif.";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+        rules.forEach(r => {
+          const tr = document.createElement("tr");
+
+          const tdName = document.createElement("td");
+          const nameDiv = document.createElement("div");
+          nameDiv.style.fontWeight = "600";
+          nameDiv.textContent = r.name;
+          tdName.appendChild(nameDiv);
+          const tag = document.createElement("span");
+          tag.className = "badge";
+          tag.style.marginTop = "4px";
+          tag.textContent = r.is_builtin ? "Bawaan" : "Kustom";
+          tdName.appendChild(tag);
+          if (r.include_briefing_card) {
+            const b2 = document.createElement("span");
+            b2.className = "badge info";
+            b2.style.marginLeft = "4px";
+            b2.textContent = "+Ringkasan";
+            tdName.appendChild(b2);
+          }
+          tr.appendChild(tdName);
+
+          const tdTrig = document.createElement("td");
+          tdTrig.className = "mono";
+          tdTrig.style.whiteSpace = "nowrap";
+          tdTrig.textContent = formatProactiveTrigger(r);
+          tr.appendChild(tdTrig);
+
+          const tdCtx = document.createElement("td");
+          tdCtx.style.maxWidth = "340px";
+          tdCtx.style.fontSize = "0.84rem";
+          tdCtx.style.color = "var(--muted)";
+          tdCtx.textContent = r.context_prompt || "-";
+          tr.appendChild(tdCtx);
+
+          const tdSt = document.createElement("td");
+          const bSt = document.createElement("span");
+          bSt.className = r.enabled ? "badge ok" : "badge warn";
+          bSt.textContent = r.enabled ? "AKTIF" : "NONAKTIF";
+          tdSt.appendChild(bSt);
+          tr.appendChild(tdSt);
+
+          const tdAct = document.createElement("td");
+          tdAct.style.textAlign = "right";
+          tdAct.style.whiteSpace = "nowrap";
+
+          const btnToggle = document.createElement("button");
+          btnToggle.className = r.enabled ? "icon-btn" : "primary icon-btn";
+          btnToggle.style.marginRight = "5px";
+          btnToggle.textContent = r.enabled ? "Matikan" : "Aktifkan";
+          btnToggle.onclick = async () => {
+            await api(`/proactive-rules/${r.rule_id}/toggle`, "POST", { enabled: !r.enabled });
+            await loadProactiveRules();
+          };
+          tdAct.appendChild(btnToggle);
+
+          const btnTest = document.createElement("button");
+          btnTest.className = "ok-btn icon-btn";
+          btnTest.style.marginRight = r.is_builtin ? "0" : "5px";
+          btnTest.textContent = "Tes Pop-up";
+          btnTest.onclick = async () => {
+            btnTest.disabled = true;
+            btnTest.textContent = "Mengirim...";
+            if (statusEl) statusEl.textContent = `Menjalankan '${r.name}' lewat LLM...`;
+            try {
+              await api(`/proactive-rules/${r.rule_id}/test`, "POST", {});
+              if (statusEl) statusEl.textContent = `Pop-up tes '${r.name}' dikirim ke Desktop & Mobile.`;
+            } catch (e) {
+              if (statusEl) statusEl.textContent = `Gagal tes '${r.name}': ${e.message}`;
+            } finally {
+              btnTest.disabled = false;
+              btnTest.textContent = "Tes Pop-up";
+            }
+          };
+          tdAct.appendChild(btnTest);
+
+          if (!r.is_builtin) {
+            const btnDel = document.createElement("button");
+            btnDel.className = "danger icon-btn";
+            btnDel.textContent = "Hapus";
+            btnDel.onclick = async () => {
+              if (!confirm(`Hapus aturan check-in '${r.name}'?`)) return;
+              await api(`/proactive-rules/${r.rule_id}`, "DELETE");
+              await loadProactiveRules();
+            };
+            tdAct.appendChild(btnDel);
+          }
+
+          tr.appendChild(tdAct);
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        if (statusEl) statusEl.textContent = `Gagal memuat aturan proaktif: ${e.message}`;
+      }
     }
 
     async function loadAgendaBox() {
@@ -3902,6 +4266,72 @@
     document.getElementById("btn-sched-detail-close").onclick = () => {
       document.getElementById("sched-detail-box").classList.add("hidden");
     };
+
+    const _pTypeSel = document.getElementById("proactive-type");
+    if (_pTypeSel) {
+      _pTypeSel.addEventListener("change", () => {
+        const isIdle = _pTypeSel.value === "idle";
+        document.getElementById("proactive-schedule-fields").classList.toggle("hidden", isIdle);
+        document.getElementById("proactive-idle-fields").classList.toggle("hidden", !isIdle);
+      });
+    }
+    const _btnPToggleForm = document.getElementById("btn-proactive-toggle-form");
+    if (_btnPToggleForm) {
+      _btnPToggleForm.onclick = () => {
+        document.getElementById("proactive-create-box").classList.toggle("hidden");
+      };
+    }
+    const _btnPCancel = document.getElementById("btn-proactive-cancel");
+    if (_btnPCancel) {
+      _btnPCancel.onclick = () => {
+        document.getElementById("proactive-create-box").classList.add("hidden");
+        document.getElementById("proactive-form-err").textContent = "";
+      };
+    }
+    const _btnPRefresh = document.getElementById("btn-proactive-refresh");
+    if (_btnPRefresh) _btnPRefresh.onclick = loadProactiveRules;
+
+    const _btnPSave = document.getElementById("btn-proactive-save");
+    if (_btnPSave) {
+      _btnPSave.onclick = async () => {
+        const errEl = document.getElementById("proactive-form-err");
+        errEl.textContent = "";
+        const name = document.getElementById("proactive-name").value.trim();
+        const triggerType = document.getElementById("proactive-type").value;
+        const timeHhmm = document.getElementById("proactive-time").value.trim();
+        const idleHours = parseFloat(document.getElementById("proactive-idle-hours").value || "6");
+        const contextPrompt = document.getElementById("proactive-context").value.trim();
+        const includeBriefingCard = document.getElementById("proactive-briefing").checked;
+        const weekdays = Array.from(document.querySelectorAll("#proactive-weekdays input:checked"))
+          .map(cb => parseInt(cb.value, 10))
+          .filter(n => !Number.isNaN(n));
+
+        if (!name || !contextPrompt) {
+          errEl.textContent = "Nama aturan dan konteks LLM wajib diisi.";
+          return;
+        }
+        try {
+          await api("/proactive-rules", "POST", {
+            name,
+            trigger_type: triggerType,
+            time_hhmm: triggerType === "schedule" ? timeHhmm : null,
+            weekdays: triggerType === "schedule" ? weekdays : [],
+            idle_hours: triggerType === "idle" ? idleHours : null,
+            context_prompt: contextPrompt,
+            include_briefing_card: includeBriefingCard,
+            enabled: true,
+          });
+          document.getElementById("proactive-name").value = "";
+          document.getElementById("proactive-context").value = "";
+          document.getElementById("proactive-briefing").checked = false;
+          document.querySelectorAll("#proactive-weekdays input").forEach(cb => { cb.checked = false; });
+          document.getElementById("proactive-create-box").classList.add("hidden");
+          await loadProactiveRules();
+        } catch (e) {
+          errEl.textContent = e.message || "Gagal menyimpan aturan check-in AI.";
+        }
+      };
+    }
   </script>
 </body>
 </html>

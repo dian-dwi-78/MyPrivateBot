@@ -55,6 +55,7 @@ class ChatRequest(BaseModel):
     is_dm: bool = True
     is_mentioned: bool = True
     is_reply_or_forwarded: bool = False
+    mode: Optional[str] = None
     image_attachments: Optional[List[Dict[str, Any]]] = None
 
 class ChatResponse(BaseModel):
@@ -910,6 +911,64 @@ async def poll_outbox_endpoint(platform: str = "discord", limit: int = 10):
     items = await db.fetch_and_mark_outbox(platform=platform, limit=limit)
     return {"items": items, "messages": items}
 
+
+@router.post("/outbox/desktop-poll", dependencies=[Depends(verify_service_auth)])
+async def poll_desktop_popup_outbox(limit: int = 10):
+    rows = await db.fetch_and_mark_desktop_outbox(limit=limit)
+    notifications = []
+    for row in rows:
+        content = row.get("content") or ""
+        meta = row.get("meta") or {}
+        low = content.lower()
+        rem_match = re.search(r"(?:done\s+|\[#)(\d+)", content, re.IGNORECASE)
+        reminder_id = meta.get("reminder_id") if meta.get("reminder_id") is not None else (int(rem_match.group(1)) if rem_match else None)
+        if meta.get("kind"):
+            kind = str(meta["kind"])
+        elif reminder_id is not None:
+            kind = "reminder"
+        elif "persetujuan" in low or "approval" in low:
+            kind = "approval"
+        elif "ringkasan" in low or "briefing" in low:
+            kind = "briefing"
+        else:
+            kind = "proactive"
+        notifications.append({
+            "id": row["id"],
+            "platform": row.get("platform") or "web",
+            "content": content,
+            "created_at": row.get("created_at") or "",
+            "kind": kind,
+            "reminder_id": reminder_id,
+            "rule_id": meta.get("rule_id"),
+            "popup": bool(meta.get("popup", kind in ("reminder", "proactive_ai"))),
+            "title": str(meta.get("title") or BOT_NAME),
+        })
+    return {"notifications": notifications}
+
+
+@router.post("/outbox/desktop-reminders/{reminder_id}/done", dependencies=[Depends(verify_service_auth)])
+async def desktop_tray_reminder_done(reminder_id: int):
+    occs = await db.get_active_occurrences_for_snooze_or_done(reminder_id)
+    if occs:
+        target_occ = occs[0]
+        await db.ack_occurrence_done(target_occ["occurrence_id"])
+        return {"status": "done", "reminder_id": reminder_id, "message": target_occ["message"]}
+    rec = await db.get_schedule_by_id(reminder_id)
+    if rec:
+        await db.set_schedule_status(reminder_id, "completed")
+        return {"status": "done", "reminder_id": reminder_id, "message": rec["message"]}
+    raise HTTPException(status_code=404, detail=f"Pengingat #{reminder_id} tidak ditemukan.")
+
+
+@router.post("/outbox/desktop-reminders/{reminder_id}/snooze", dependencies=[Depends(verify_service_auth)])
+async def desktop_tray_reminder_snooze(reminder_id: int, duration: str = "10m"):
+    snz_utc, _ = parse_time_input(f"{duration} snooze")
+    occs = await db.get_active_occurrences_for_snooze_or_done(reminder_id)
+    if not occs:
+        raise HTTPException(status_code=404, detail=f"Tidak ada kemunculan aktif untuk #{reminder_id}.")
+    await db.snooze_occurrence(occs[0]["occurrence_id"], utc_to_str(snz_utc))
+    return {"status": "snoozed", "reminder_id": reminder_id, "snooze_until": utc_to_str(snz_utc)}
+
 async def _build_owner_system_instruction(
     user_text: str,
     active_persona: Optional[Dict[str, Any]] = None,
@@ -1094,10 +1153,14 @@ async def chat_endpoint(req: ChatRequest):
             clean_user_text, active_persona=active_persona
         )
 
+        turn_prompt = clean_user_text
+        if req.mode and req.mode.strip().upper() in ("SHORT", "DETAILED") and "[MODE:" not in clean_user_text.upper():
+            turn_prompt = f"{clean_user_text} [MODE: {req.mode.strip().upper()}]"
+
         reply_raw, truncated, approval_requests, task_id = await run_owner_agent_turn(
             system_instruction=system_instruction,
             history=history[:-1] if history else [],
-            user_prompt=clean_user_text,
+            user_prompt=turn_prompt,
             max_output_tokens=1200,
             platform=req.platform,
             external_id=str(req.external_id),

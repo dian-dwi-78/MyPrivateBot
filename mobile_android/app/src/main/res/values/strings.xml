@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">MyPrivateBot</string>
+    <string name="app_name_mpb">MyPrivateBot</string>
+    <string name="app_name_assistant">Assistant</string>
+    <string name="widget_description">Quick Chat, Voice Note, Mode Toggle &amp; Pending Approvals</string>
+    <string name="notif_listener_label">MyPrivateBot Notification Reader</string>
+</resources>
