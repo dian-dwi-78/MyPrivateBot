@@ -30,7 +30,7 @@ from core.persona import (
 from core.llm import (
     llm_provider, extract_code_attachment, strip_mode_tag,
     cut_to_sentence, trim_reply, get_system_metrics,
-    update_rolling_summary_if_needed
+    update_rolling_summary_if_needed, sanitize_social_chat_text
 )
 from core.scheduler import (
     busy_state, is_sleeping, set_sleeping, parse_time_input,
@@ -923,11 +923,22 @@ async def adapter_approval_decision_endpoint(approval_id: str, req: AdapterAppro
         raise HTTPException(status_code=400, detail=msg)
     return {"status": "ok", "message": msg}
 
+_SOCIAL_PLATFORMS = {"telegram", "discord"}
+
+def _apply_platform_style(text: str, platform: str) -> str:
+    if (platform or "").strip().lower() in _SOCIAL_PLATFORMS:
+        return sanitize_social_chat_text(text)
+    return text
+
 @router.post("/outbox/poll", dependencies=[Depends(verify_service_auth)])
 @router.get("/outbox/poll", dependencies=[Depends(verify_service_auth)])
 async def poll_outbox_endpoint(platform: str = "discord", limit: int = 10):
     record_adapter_heartbeat(platform)
     items = await db.fetch_and_mark_outbox(platform=platform, limit=limit)
+    if (platform or "").strip().lower() in _SOCIAL_PLATFORMS:
+        for it in items:
+            if isinstance(it, dict) and it.get("content"):
+                it["content"] = sanitize_social_chat_text(it["content"])
     return {"items": items, "messages": items}
 
 
@@ -991,6 +1002,7 @@ async def desktop_tray_reminder_snooze(reminder_id: int, duration: str = "10m"):
 async def _build_owner_system_instruction(
     user_text: str,
     active_persona: Optional[Dict[str, Any]] = None,
+    platform: str = "web",
 ) -> str:
     """Combines active persona prompt with per-persona rolling summary and shared FTS5 memories."""
     persona = active_persona or await db.get_active_persona()
@@ -1024,6 +1036,21 @@ async def _build_owner_system_instruction(
             )
 
     system_instruction += (
+        "\n\n[GAYA CHAT MANUSIAWI & NATURAL]\n"
+        "- Tulis balasan sealami chat antar manusia di dunia nyata: mengalir, hangat/sesuai karakter, "
+        "dan hindari kalimat klise/kaku ala AI ('Tentu!', 'Baik, dengan senang hati', 'Ada lagi yang bisa kubantu?').\n"
+        "- Jangan gunakan tanda baca kaku ala AI seperti em-dash (`—`), en-dash (`–`), heading (`###`), "
+        "atau daftar poin berlebih untuk percakapan santai. Gunakan koma/titik biasa.\n"
+        "- Tanda petik/apostrof dan tanda baca wajar tetap diperbolehkan bila memang dibutuhkan untuk ejaan atau pelafalan kata dalam bahasa tertentu (mis. don't, c'est, jum'at)."
+    )
+    if (platform or "").strip().lower() in _SOCIAL_PLATFORMS:
+        system_instruction += (
+            "\n\n[FORMAT PLATFORM SOSIAL (TELEGRAM / DISCORD)]\n"
+            "- DILARANG keras memakai formatting Markdown seperti **bold**, *italic*, _italic_, __underline__, atau wrapping kata biasa dengan backtick.\n"
+            "- Tulis teks polos saja layaknya chat manusia langsung (kecuali blok kode program jika user memang meminta kode)."
+        )
+
+    system_instruction += (
         "\n\n[FORMAT OUTPUT KODE & TERMINAL]\n"
         "Saat memberikan kode program, skrip, konfigurasi, atau perintah terminal/CLI, "
         "selalu bungkus dalam Markdown fenced code block dengan label bahasa yang sesuai "
@@ -1053,6 +1080,8 @@ async def chat_endpoint(req: ChatRequest):
     if parsed_cmd:
         cmd, args = parsed_cmd
         cmd_res = await execute_command(cmd, args, req, principal)
+        if getattr(cmd_res, "text", ""):
+            cmd_res.text = _apply_platform_style(cmd_res.text, req.platform)
         ephemeral_cmds = {"claim", "pair", "reset", "money", "keuangan", "income", "expense", "transfer"}
         if (
             trust == "owner"
@@ -1099,16 +1128,16 @@ async def chat_endpoint(req: ChatRequest):
                 busy_txt = tpl.format(reason=msg_b)
             except Exception:
                 busy_txt = tpl.replace("{reason}", msg_b)
-            return ChatResponse(text=busy_txt, mode="STRANGER_BUSY")
+            return ChatResponse(text=_apply_platform_style(busy_txt, req.platform), mode="STRANGER_BUSY")
         stranger_pool = active_persona.get("stranger_canned") or STRANGER_CANNED
         stranger_llm_on = (await db.get_state("stranger_llm_enabled", "0")) == "1"
         if not stranger_llm_on:
-            return ChatResponse(text=random.choice(stranger_pool), mode="STRANGER")
+            return ChatResponse(text=_apply_platform_style(random.choice(stranger_pool), req.platform), mode="STRANGER")
 
         now_mono = time.monotonic()
         last_ts = _stranger_last_llm_ts.get(principal_id, 0.0)
         if now_mono - last_ts < STRANGER_COOLDOWN_SEC:
-            return ChatResponse(text=random.choice(stranger_pool), mode="STRANGER")
+            return ChatResponse(text=_apply_platform_style(random.choice(stranger_pool), req.platform), mode="STRANGER")
         _stranger_last_llm_ts[principal_id] = now_mono
 
         p_slug = active_persona.get("slug") or "assistant"
@@ -1139,12 +1168,15 @@ async def chat_endpoint(req: ChatRequest):
                 cleaned_reply = re.sub(r"\*{1,2}\([^()]*\)\*{1,2}|\([^()]*\)", " ", cleaned_reply)
             cleaned_reply = re.sub(r"\s+", " ", cleaned_reply).strip()
             if cleaned_reply:
-                reply_txt = trim_reply(cleaned_reply, STRANGER_MAX_REPLY_CHARS)
+                reply_txt = _apply_platform_style(
+                    trim_reply(cleaned_reply, STRANGER_MAX_REPLY_CHARS),
+                    req.platform,
+                )
         except Exception:
             reply_txt = ""
 
         if not reply_txt:
-            return ChatResponse(text=random.choice(stranger_pool), mode="STRANGER")
+            return ChatResponse(text=_apply_platform_style(random.choice(stranger_pool), req.platform), mode="STRANGER")
 
         await db.save_message(
             principal_id=principal_id,
@@ -1171,7 +1203,7 @@ async def chat_endpoint(req: ChatRequest):
     # 3. Owner Chat Pipeline
     if await is_sleeping():
         return ChatResponse(
-            text=f"*(Sedang mode tidur... ketik `{PREFIX}wake` untuk membangunkan)*",
+            text=_apply_platform_style(f"*(Sedang mode tidur... ketik `{PREFIX}wake` untuk membangunkan)*", req.platform),
             mode="SLEEP"
         )
 
@@ -1200,7 +1232,7 @@ async def chat_endpoint(req: ChatRequest):
             GLOBAL_OWNER_ID, limit=10, persona_slug=p_slug
         )
         system_instruction = await _build_owner_system_instruction(
-            clean_user_text, active_persona=active_persona
+            clean_user_text, active_persona=active_persona, platform=req.platform
         )
 
         turn_prompt = clean_user_text
@@ -1222,6 +1254,7 @@ async def chat_endpoint(req: ChatRequest):
 
     clean_reply = strip_mode_tag(cut_to_sentence(reply_raw) if (reply_raw and truncated) else (reply_raw or fallback_reply))
     body_text, attachments = extract_code_attachment(clean_reply)
+    body_text = _apply_platform_style(body_text, req.platform)
 
     await db.save_message(
         principal_id=principal_id,

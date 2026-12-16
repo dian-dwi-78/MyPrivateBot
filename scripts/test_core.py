@@ -694,8 +694,62 @@ async def run_core_tests():
                 assert r_apr_sched.status_code == 200
                 print("[PASS] 18. schedule_create Cron/Alias Coercion & Pre-Validation Verified")
 
+                # 19. Social Platform Plain Natural Formatting (Telegram / Discord)
+                from core.llm import sanitize_social_chat_text
+                sample_raw = (
+                    "### Ringkasan\n"
+                    "**Penting:** Pukul 16.50 WIB, *kawan*—ingat _satu_ hal. "
+                    "Jadwal Senin–Jumat, don’t forget c'est `my_var` & 2 * 3 "
+                    "https://example.com/path_one?a=1.\n\n"
+                    "```python\nx = 2 * 3  # _keep_\n```"
+                )
+                sample_clean = sanitize_social_chat_text(sample_raw)
+                assert "**" not in sample_clean and "*kawan*" not in sample_clean
+                assert "_satu_" not in sample_clean and "###" not in sample_clean
+                assert "—" not in sample_clean and "–" not in sample_clean
+                assert "kawan, ingat satu hal" in sample_clean
+                assert "Senin-Jumat" in sample_clean
+                assert "don't forget c'est `my_var` & 2 * 3" in sample_clean
+                assert "https://example.com/path_one?a=1" in sample_clean
+                assert "x = 2 * 3  # _keep_" in sample_clean
+
+                import core.api.routes as core_routes
+                orig_turn_19 = core_routes.run_owner_agent_turn
+                captured_sys_19 = {}
+
+                async def _mock_social_turn(**kwargs):
+                    captured_sys_19["sys"] = kwargs.get("system_instruction", "")
+                    return ("**Santai aja**, *mon cher*—aku udah beresin. Don’t worry, c'est bon.", False, [], None)
+
+                core_routes.run_owner_agent_turn = _mock_social_turn
+                try:
+                    b_dc = json.dumps({
+                        "platform": "discord",
+                        "external_id": str(DISCORD_OWNER_ID),
+                        "channel_id": "dc_chan_19",
+                        "message_id": "msg_dc_19",
+                        "text": "gimana kabar hari ini?",
+                        "is_dm": True,
+                        "is_mentioned": True,
+                    }).encode("utf-8")
+                    r_dc_19 = await client.post("/v1/chat", content=b_dc, headers=sign_hmac(b_dc))
+                    assert r_dc_19.status_code == 200
+                    dc_txt = r_dc_19.json()["text"]
+                    assert "**" not in dc_txt and "*mon cher*" not in dc_txt and "—" not in dc_txt
+                    assert "Santai aja, mon cher, aku udah beresin. Don't worry, c'est bon." == dc_txt
+                    assert "[FORMAT PLATFORM SOSIAL" in captured_sys_19.get("sys", "")
+                finally:
+                    core_routes.run_owner_agent_turn = orig_turn_19
+
+                await db.enqueue_outbox("telegram", "777888999", "Pengingat: **Minum air** — Senin–Jumat")
+                r_ob_tg = await client.get("/v1/outbox/poll?platform=telegram", headers=sign_hmac(b""))
+                assert r_ob_tg.status_code == 200
+                tg_msgs = [m["content"] for m in r_ob_tg.json()["messages"]]
+                assert any("**" not in m and "—" not in m and "Minum air, Senin-Jumat" in m for m in tg_msgs)
+                print("[PASS] 19. Social Platform Natural Formatting & Anti-Markdown Sanitizer Verified")
+
             print("=====================================================================")
-            print("   ALL 18 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
+            print("   ALL 19 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path

@@ -242,7 +242,7 @@ async def on_message(message: discord.Message):
                     for apr in data.get("approval_requests", []):
                         view = ApprovalButtonView(apr)
                         await message.channel.send(
-                            f"🛡️ **Kartu Konfirmasi `{apr['approval_id']}` ({apr['risk_level']})** — {apr['code_summary']}",
+                            f"🛡️ Kartu Konfirmasi {apr['approval_id']} ({apr['risk_level']}): {apr['code_summary']}",
                             view=view
                         )
             else:

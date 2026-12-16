@@ -44,6 +44,63 @@ def strip_mode_tag(text: str) -> str:
     """Removes [MODE: SHORT/DETAILED] tag if echoed by the LLM."""
     return re.sub(r'^\s*\[MODE:\s*(?:SHORT|DETAILED)\]\s*\n?', '', text, flags=re.I).strip()
 
+_FENCE_SPLIT_RE = re.compile(r'(```[\s\S]*?```)', re.MULTILINE)
+_URL_PROTECT_RE = re.compile(r'https?://[^\s<>\])]+')
+_DATE_OR_NUM_RANGE_RE = re.compile(
+    r'\b(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu|\d{1,4}(?::\d{2})?)\s*[—–]+\s*'
+    r'(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu|\d{1,4}(?::\d{2})?)\b',
+    re.IGNORECASE,
+)
+
+def _clean_social_prose(seg: str) -> str:
+    urls: List[str] = []
+
+    def _stash_url(m: re.Match) -> str:
+        urls.append(m.group(0))
+        return f"\x00URL{len(urls) - 1}\x00"
+
+    out = _URL_PROTECT_RE.sub(_stash_url, seg)
+    out = out.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'").replace("\u2026", "...")
+
+    out = _DATE_OR_NUM_RANGE_RE.sub(r'\1-\2', out)
+    out = re.sub(r'([,.!?;:\n])\s*[—–]+\s*', r'\1 ', out)
+    out = re.sub(r'(?m)^\s*[—–]+\s*', '', out)
+    out = re.sub(r'\s*[—–]+\s*', ', ', out)
+
+    out = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', out)
+    out = re.sub(r'(?m)^\s*>\s?', '', out)
+    out = re.sub(r'(?m)^(\s*)\*\s+', r'\1- ', out)
+
+    out = re.sub(r'\*\*\*(?!\s)([^\n*]+?)(?<!\s)\*\*\*', r'\1', out)
+    out = re.sub(r'\*\*(?!\s)([^\n*]+?)(?<!\s)\*\*', r'\1', out)
+    out = re.sub(
+        r'(?:^|(?<=[\s(\[{"\'.,!?;:\-]))\*(?!\s)([^\n*]+?)(?<!\s)\*(?=$|[\s)\]}"\'.,!?;:\-~])',
+        r'\1',
+        out,
+    )
+    out = re.sub(r'__(?!\s)([^\n_]+?)(?<!\s)__', r'\1', out)
+    out = re.sub(
+        r'(?:^|(?<=[\s(\[{"\'.,!?;:\-]))_(?!\s)([^\n_]+?)(?<!\s)_(?=$|[\s)\]}"\'.,!?;:\-~])',
+        r'\1',
+        out,
+    )
+    out = re.sub(r'~~(?!\s)([^\n~]+?)(?<!\s)~~', r'\1', out)
+
+    out = re.sub(r'\n{3,}', '\n\n', out)
+    for idx, url in enumerate(urls):
+        out = out.replace(f"\x00URL{idx}\x00", url)
+    return out.strip()
+
+def sanitize_social_chat_text(text: str) -> str:
+    """Strips Markdown emphasis and rigid AI punctuation for natural plain-text social chat (Telegram/Discord)."""
+    if not text:
+        return ""
+    parts = _FENCE_SPLIT_RE.split(text)
+    if len(parts) == 1:
+        return _clean_social_prose(text)
+    cleaned = [part if i % 2 == 1 else _clean_social_prose(part) for i, part in enumerate(parts)]
+    return "\n\n".join(p for p in cleaned if p).strip()
+
 def extract_code_attachment(text: str) -> Tuple[str, List[Dict[str, str]]]:
     """
     Extracts the largest code block if >= MIN_CODE_LINES or >= 300 chars.
