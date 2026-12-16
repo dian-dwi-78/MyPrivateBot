@@ -217,6 +217,11 @@ async def web_update_models(req: LLMModelConfigRequest):
             "fallback_models": updated["fallback_models"],
             "auto_fallback": updated["auto_fallback"],
         })
+        try:
+            from core.mobile_push import publish_mobile_event
+            publish_mobile_event({"type": "state_changed", "source": "llm_model_updated", "active_model": updated.get("active_model")})
+        except Exception:
+            pass
         return updated
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -263,6 +268,33 @@ async def execute_dashboard_control(req: SystemActionRequest):
 async def web_create_pairing_code():
     code, expires_at = await db.create_pairing_code(GLOBAL_OWNER_ID, ttl_minutes=5)
     return {"code": code, "expires_at": expires_at}
+
+@dashboard_router.post("/desktop/test-popup", dependencies=[Depends(verify_dashboard_session)])
+async def web_test_desktop_popup():
+    active_persona = await db.get_active_persona()
+    p_name = active_persona.get("display_name") or BOT_NAME
+    title = f"{p_name} — Tes Pop-up Desktop"
+    body = "Jalur notifikasi & pop-up desktop aktif dan berjalan normal."
+    outbox_id = await db.enqueue_outbox(
+        platform="desktop",
+        target_id="owner",
+        content=body,
+        meta={"popup": True, "kind": "proactive_ai", "title": title},
+        publish_sse=False,
+    )
+    try:
+        from core.mobile_push import emit_mobile_push
+        await emit_mobile_push(
+            event_type="proactive_popup",
+            title=title,
+            body=body,
+            extra={"outbox_id": outbox_id, "popup": True, "kind": "proactive_ai"},
+        )
+    except Exception:
+        pass
+    await db.write_audit_log("web_dashboard", "desktop_test_popup", str(outbox_id), {"title": title})
+    return {"status": "queued", "outbox_id": outbox_id, "title": title}
+
 
 @dashboard_router.get("/mobile/qr.svg", dependencies=[Depends(verify_dashboard_session)])
 async def web_mobile_pairing_qr(request: Request, code: str, server_url: Optional[str] = None):
@@ -1051,6 +1083,16 @@ class ScheduleCreateWebRequest(BaseModel):
     confirmed: bool = False
     delivery_platform: Optional[str] = None
 
+class ScheduleUpdateWebRequest(BaseModel):
+    message: Optional[str] = None
+    kind: Optional[str] = None
+    freq: Optional[str] = None
+    start_time: Optional[str] = None
+    anchor_date: Optional[str] = None
+    by_weekday: Optional[List[int]] = None
+    nag_interval_min: Optional[int] = None
+    nag_max: Optional[int] = None
+
 class ScheduleSnoozeWebRequest(BaseModel):
     duration: str = "10m"
 
@@ -1107,11 +1149,65 @@ async def api_get_reminder(reminder_id: int):
     next_5 = [dt.strftime("%Y-%m-%d %H:%M:%S") for dt in compute_next_occurrences(rule, datetime.datetime.now(datetime.timezone.utc), limit=5)]
     return {"reminder": rec, "summary": format_rule_summary_id(rule), "next_occurrences_utc": next_5}
 
+@schedule_api_router.api_route("/reminders/{reminder_id}", methods=["PATCH", "PUT"], dependencies=[Depends(verify_dashboard_session)])
+async def api_update_reminder(reminder_id: int, req: ScheduleUpdateWebRequest):
+    rec = await db.get_schedule_by_id(reminder_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    from core.scheduler import _load_rule_from_row, utc_to_str
+    from core.schedule_engine import ScheduleRule, compute_next_occurrences, format_rule_summary_id
+    cur_rule = _load_rule_from_row(rec)
+    data = cur_rule.model_dump()
+    if req.message is not None:
+        clean_title = req.message.strip()[:200]
+        if not clean_title:
+            raise HTTPException(status_code=422, detail="Judul jadwal tidak boleh kosong.")
+        data["title"] = clean_title
+    if req.kind is not None:
+        data["kind"] = req.kind.strip().lower()
+    if req.freq is not None:
+        data["freq"] = req.freq.strip().lower()
+    if req.start_time is not None:
+        data["start_time"] = req.start_time.strip()
+    if req.anchor_date is not None:
+        data["anchor_date"] = req.anchor_date.strip() or None
+    if req.by_weekday is not None:
+        data["by_weekday"] = req.by_weekday if data.get("freq") == "weekly" else None
+    elif data.get("freq") != "weekly":
+        data["by_weekday"] = None
+    if req.nag_interval_min is not None:
+        data["nag_interval_min"] = max(1, min(int(req.nag_interval_min), 240))
+    if req.nag_max is not None:
+        data["nag_max"] = max(1, min(int(req.nag_max), 30))
+    try:
+        rule = ScheduleRule.model_validate(data)
+    except Exception as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    nxt = compute_next_occurrences(rule, now_utc, limit=1, include_equal=True)
+    if not nxt:
+        raise HTTPException(status_code=400, detail="Waktu jadwal yang dipilih sudah lewat.")
+    next_utc_str = utc_to_str(nxt[0])
+    ok = await db.update_schedule_v2(reminder_id, rule.model_dump(), next_utc_str)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    try:
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "schedule_updated", "reminder_id": reminder_id})
+    except Exception:
+        pass
+    return {"status": "updated", "reminder_id": reminder_id, "next_fire_at": next_utc_str, "summary": format_rule_summary_id(rule)}
+
 @schedule_api_router.delete("/reminders/{reminder_id}", dependencies=[Depends(verify_dashboard_session)])
 async def api_delete_reminder(reminder_id: int):
     ok = await db.delete_reminder(reminder_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    try:
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "schedule_deleted", "reminder_id": reminder_id})
+    except Exception:
+        pass
     return {"status": "deleted"}
 
 @schedule_api_router.post("/reminders/{reminder_id}/pause", dependencies=[Depends(verify_dashboard_session)])
@@ -1119,6 +1215,11 @@ async def api_pause_reminder(reminder_id: int):
     ok = await db.set_schedule_status(reminder_id, "paused")
     if not ok:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    try:
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "schedule_paused", "reminder_id": reminder_id})
+    except Exception:
+        pass
     return {"status": "paused"}
 
 @schedule_api_router.post("/reminders/{reminder_id}/resume", dependencies=[Depends(verify_dashboard_session)])
@@ -1132,6 +1233,11 @@ async def api_resume_reminder(reminder_id: int):
     nxt = compute_next_occurrences(rule, datetime.datetime.now(datetime.timezone.utc), limit=1)
     nxt_str = utc_to_str(nxt[0]) if nxt else rec.get("remind_at")
     await db.set_schedule_status(reminder_id, "active", next_fire_at=nxt_str)
+    try:
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "schedule_resumed", "reminder_id": reminder_id})
+    except Exception:
+        pass
     return {"status": "active", "next_fire_at": nxt_str}
 
 @schedule_api_router.get("/reminders/{reminder_id}/occurrences", dependencies=[Depends(verify_dashboard_session)])
@@ -1158,10 +1264,44 @@ async def api_snooze_reminder(reminder_id: int, req: ScheduleSnoozeWebRequest):
     await db.snooze_occurrence(occs[0]["occurrence_id"], utc_to_str(snz_utc))
     return {"status": "snoozed", "snooze_until": utc_to_str(snz_utc)}
 
+class AgendaTemplateUpdateRequest(BaseModel):
+    empty_template: Optional[str] = None
+    header_template: Optional[str] = None
+    reset_default: bool = False
+
+
 @schedule_api_router.get("/agenda", dependencies=[Depends(verify_dashboard_session)])
 async def api_get_agenda(range_spec: str = "hari ini"):
-    from core.api.routes import render_local_agenda_text
-    return {"agenda_text": await render_local_agenda_text(range_spec)}
+    from core.api.routes import get_agenda_templates, render_local_agenda_text
+    tpls = await get_agenda_templates()
+    return {"agenda_text": await render_local_agenda_text(range_spec), **tpls}
+
+
+@schedule_api_router.get("/agenda/template", dependencies=[Depends(verify_dashboard_session)])
+async def api_get_agenda_template():
+    from core.api.routes import get_agenda_templates
+    return await get_agenda_templates()
+
+
+@schedule_api_router.api_route("/agenda/template", methods=["POST", "PUT"], dependencies=[Depends(verify_dashboard_session)])
+async def api_update_agenda_template(req: AgendaTemplateUpdateRequest):
+    from core.api.routes import get_agenda_templates
+    if req.reset_default:
+        await db.delete_state("agenda_empty_template")
+        await db.delete_state("agenda_header_template")
+    else:
+        if req.empty_template is not None:
+            clean_empty = req.empty_template.strip()[:400]
+            if not clean_empty:
+                raise HTTPException(status_code=422, detail="Teks agenda kosong tidak boleh kosong.")
+            await db.set_state("agenda_empty_template", clean_empty)
+        if req.header_template is not None:
+            clean_hdr = req.header_template.strip()[:300]
+            if not clean_hdr:
+                raise HTTPException(status_code=422, detail="Header agenda tidak boleh kosong.")
+            await db.set_state("agenda_header_template", clean_hdr)
+    await db.write_audit_log("web_dashboard", "agenda_template_updated", None, req.model_dump())
+    return await get_agenda_templates()
 
 
 class ProactiveRuleCreateWebRequest(BaseModel):
@@ -1229,6 +1369,17 @@ async def api_set_chat_clear_watermark(req: ChatClearWatermarkWebRequest):
     return {"status": "ok", "watermarks": wms}
 
 
+class ProactiveRuleUpdateWebRequest(BaseModel):
+    name: Optional[str] = None
+    trigger_type: Optional[str] = None
+    time_hhmm: Optional[str] = None
+    weekdays: Optional[List[int]] = None
+    idle_hours: Optional[float] = None
+    context_prompt: Optional[str] = None
+    include_briefing_card: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
 @dashboard_router.post("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])
 async def api_create_proactive_rule(req: ProactiveRuleCreateWebRequest):
     try:
@@ -1242,6 +1393,28 @@ async def api_create_proactive_rule(req: ProactiveRuleCreateWebRequest):
             include_briefing_card=req.include_briefing_card,
             enabled=req.enabled,
         )
+        try:
+            from core.mobile_push import publish_mobile_event
+            publish_mobile_event({"type": "state_changed", "source": "proactive_created", "rule_id": rule.get("rule_id")})
+        except Exception:
+            pass
+        return {"status": "ok", "rule": rule}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@dashboard_router.api_route("/proactive-rules/{rule_id}", methods=["PATCH", "PUT"], dependencies=[Depends(verify_dashboard_session)])
+async def api_update_proactive_rule(rule_id: int, req: ProactiveRuleUpdateWebRequest):
+    try:
+        fields = req.model_dump(exclude_unset=True)
+        rule = await db.update_proactive_rule(rule_id, **fields)
+        if not rule:
+            raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        try:
+            from core.mobile_push import publish_mobile_event
+            publish_mobile_event({"type": "state_changed", "source": "proactive_updated", "rule_id": rule_id})
+        except Exception:
+            pass
         return {"status": "ok", "rule": rule}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -1252,6 +1425,11 @@ async def api_toggle_proactive_rule(rule_id: int, req: Optional[ProactiveRuleTog
     rule = await db.toggle_proactive_rule(rule_id, enabled=(req.enabled if req else None))
     if not rule:
         raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    try:
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "proactive_toggled", "rule_id": rule_id})
+    except Exception:
+        pass
     return {"status": "ok", "rule": rule}
 
 
@@ -1270,6 +1448,11 @@ async def api_delete_proactive_rule(rule_id: int):
         ok = await db.delete_proactive_rule(rule_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        try:
+            from core.mobile_push import publish_mobile_event
+            publish_mobile_event({"type": "state_changed", "source": "proactive_deleted", "rule_id": rule_id})
+        except Exception:
+            pass
         return {"status": "deleted", "rule_id": rule_id}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

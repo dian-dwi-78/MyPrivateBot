@@ -147,12 +147,22 @@ async def _serialize_schedules(rows: List[Dict[str, Any]], limit: int = 20) -> L
     for r in rows[:limit]:
         freq = "once"
         summary = r.get("message", "")
+        start_time = ""
+        anchor_date = ""
+        by_weekday: List[int] = []
+        nag_interval_min = int(r.get("nag_interval_min") or 10)
+        nag_max = int(r.get("nag_max") or 6)
         raw_rule = r.get("rule_json")
         if raw_rule:
             try:
                 rule = ScheduleRule.model_validate_json(raw_rule)
                 freq = rule.freq
                 summary = format_rule_summary_id(rule)
+                start_time = rule.start_time or ""
+                anchor_date = rule.anchor_date or ""
+                by_weekday = list(rule.by_weekday or [])
+                nag_interval_min = int(rule.nag_interval_min or 10)
+                nag_max = int(rule.nag_max or 6)
             except Exception:
                 pass
         out.append({
@@ -163,11 +173,17 @@ async def _serialize_schedules(rows: List[Dict[str, Any]], limit: int = 20) -> L
             "freq": freq,
             "next_fire_at": r.get("next_fire_at") or r.get("remind_at") or "",
             "summary": summary,
+            "start_time": start_time,
+            "anchor_date": anchor_date,
+            "by_weekday": by_weekday,
+            "nag_interval_min": nag_interval_min,
+            "nag_max": nag_max,
         })
     return out
 
 
 async def _collect_mobile_state() -> Dict[str, Any]:
+    from core.llm import llm_provider
     active_persona = await db.get_active_persona()
     personas = await db.list_personas()
     approvals = await db.list_approvals(status="pending")
@@ -203,6 +219,7 @@ async def _collect_mobile_state() -> Dict[str, Any]:
         "todos_top": active_todos[:5],
         "upcoming_schedules": serialized_scheds,
         "system_metrics": get_system_metrics(),
+        "llm": llm_provider.get_status_dict(),
     }
 
 
@@ -831,6 +848,76 @@ async def mobile_create_schedule(
     }
 
 
+class MobileScheduleUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    kind: Optional[str] = None
+    freq: Optional[str] = None
+    start_time: Optional[str] = None
+    anchor_date: Optional[str] = None
+    by_weekday: Optional[List[int]] = None
+    nag_interval_min: Optional[int] = None
+    nag_max: Optional[int] = None
+
+
+@mobile_router.api_route("/schedules/{reminder_id}", methods=["PATCH", "PUT"])
+async def mobile_update_schedule(
+    reminder_id: int,
+    req: MobileScheduleUpdateRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    rec = await db.get_schedule_by_id(reminder_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    from core.scheduler import _load_rule_from_row
+    from core.schedule_engine import ScheduleRule, compute_next_occurrences, format_rule_summary_id
+
+    cur_rule = _load_rule_from_row(rec)
+    data = cur_rule.model_dump()
+    if req.title is not None:
+        clean_title = req.title.strip()[:200]
+        if not clean_title:
+            raise HTTPException(status_code=422, detail="Judul jadwal tidak boleh kosong.")
+        data["title"] = clean_title
+    if req.kind is not None:
+        data["kind"] = req.kind.strip().lower()
+    if req.freq is not None:
+        data["freq"] = req.freq.strip().lower()
+    if req.start_time is not None:
+        data["start_time"] = req.start_time.strip()
+    if req.anchor_date is not None:
+        data["anchor_date"] = req.anchor_date.strip() or None
+    if req.by_weekday is not None:
+        data["by_weekday"] = req.by_weekday if data.get("freq") == "weekly" else None
+    elif data.get("freq") != "weekly":
+        data["by_weekday"] = None
+    if req.nag_interval_min is not None:
+        data["nag_interval_min"] = max(1, min(int(req.nag_interval_min), 240))
+    if req.nag_max is not None:
+        data["nag_max"] = max(1, min(int(req.nag_max), 30))
+
+    try:
+        rule = ScheduleRule.model_validate(data)
+    except Exception as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    next_list = compute_next_occurrences(rule, now_utc, limit=1, include_equal=True)
+    if not next_list:
+        raise HTTPException(status_code=400, detail="Waktu jadwal yang dipilih sudah lewat.")
+    next_utc_str = next_list[0].strftime("%Y-%m-%d %H:%M:%S")
+    ok = await db.update_schedule_v2(reminder_id, rule.model_dump(), next_utc_str)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "schedule_updated", "reminder_id": reminder_id})
+    return {
+        "status": "updated",
+        "reminder_id": reminder_id,
+        "next_fire_at": next_utc_str,
+        "summary": format_rule_summary_id(rule),
+    }
+
+
 @mobile_router.api_route("/schedules/{reminder_id}/status", methods=["PATCH", "POST"])
 async def mobile_set_schedule_status(
     reminder_id: int,
@@ -843,6 +930,8 @@ async def mobile_set_schedule_status(
     ok = await db.set_schedule_status(reminder_id, st)
     if not ok:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "schedule_status", "reminder_id": reminder_id, "status": st})
     return {"status": st, "reminder_id": reminder_id}
 
 
@@ -854,6 +943,8 @@ async def mobile_delete_schedule(
     ok = await db.set_schedule_status(reminder_id, "deleted")
     if not ok:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "schedule_deleted", "reminder_id": reminder_id})
     return {"status": "deleted", "reminder_id": reminder_id}
 
 
@@ -1028,6 +1119,23 @@ async def mobile_set_chat_clear_watermark(
     return {"status": "ok", "watermarks": wms}
 
 
+class MobileProactiveRuleUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    trigger_type: Optional[str] = None
+    time_hhmm: Optional[str] = None
+    weekdays: Optional[List[int]] = None
+    idle_hours: Optional[float] = None
+    context_prompt: Optional[str] = None
+    include_briefing_card: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class MobileLLMModelConfigRequest(BaseModel):
+    active_model: Optional[str] = None
+    fallback_models: Optional[List[str]] = None
+    auto_fallback: Optional[bool] = None
+
+
 @mobile_router.post("/proactive-rules")
 async def mobile_create_proactive_rule(
     req: MobileProactiveRuleCreateRequest,
@@ -1044,6 +1152,26 @@ async def mobile_create_proactive_rule(
             include_briefing_card=req.include_briefing_card,
             enabled=req.enabled,
         )
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "proactive_created", "rule_id": rule.get("rule_id")})
+        return {"status": "ok", "rule": rule}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@mobile_router.api_route("/proactive-rules/{rule_id}", methods=["PATCH", "PUT"])
+async def mobile_update_proactive_rule(
+    rule_id: int,
+    req: MobileProactiveRuleUpdateRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        fields = req.model_dump(exclude_unset=True)
+        rule = await db.update_proactive_rule(rule_id, **fields)
+        if not rule:
+            raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "proactive_updated", "rule_id": rule_id})
         return {"status": "ok", "rule": rule}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -1058,6 +1186,8 @@ async def mobile_toggle_proactive_rule(
     rule = await db.toggle_proactive_rule(rule_id, enabled=(req.enabled if req else None))
     if not rule:
         raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "proactive_toggled", "rule_id": rule_id})
     return {"status": "ok", "rule": rule}
 
 
@@ -1073,6 +1203,29 @@ async def mobile_test_proactive_rule(
     return res
 
 
+@mobile_router.get("/models")
+async def mobile_get_models(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    from core.llm import llm_provider
+    return llm_provider.get_status_dict()
+
+
+@mobile_router.post("/models")
+async def mobile_update_models(
+    req: MobileLLMModelConfigRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.llm import llm_provider
+    status = await llm_provider.update_config(
+        active_model=req.active_model,
+        fallback_models=req.fallback_models,
+        auto_fallback=req.auto_fallback,
+    )
+    await db.write_audit_log(f"mobile:{auth['device_id']}", "llm_model_updated", None, status)
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({"type": "state_changed", "source": "llm_model_updated", "active_model": status.get("active_model")})
+    return status
+
+
 @mobile_router.delete("/proactive-rules/{rule_id}")
 async def mobile_delete_proactive_rule(
     rule_id: int,
@@ -1082,6 +1235,8 @@ async def mobile_delete_proactive_rule(
         ok = await db.delete_proactive_rule(rule_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Aturan proaktif tidak ditemukan.")
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({"type": "state_changed", "source": "proactive_deleted", "rule_id": rule_id})
         return {"status": "deleted", "rule_id": rule_id}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

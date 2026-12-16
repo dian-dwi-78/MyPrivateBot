@@ -114,19 +114,10 @@ class ReminderOverlayService : Service() {
                 putExtra(ReminderPopupActivity.EXTRA_TITLE, title)
                 putExtra(ReminderPopupActivity.EXTRA_BODY, body)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    context.startForegroundService(intent)
-                } catch (_: Throwable) {
-                    return runCatching {
-                        context.startService(intent)
-                        true
-                    }.getOrDefault(false)
-                }
-            } else {
+            return runCatching {
                 context.startService(intent)
-            }
-            return true
+                true
+            }.getOrDefault(false)
         }
     }
 
@@ -134,28 +125,6 @@ class ReminderOverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         YunoAlerts.ensureChannels(this)
-        val openPi = PendingIntent.getActivity(
-            this,
-            FG_ID,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notif = androidx.core.app.NotificationCompat.Builder(this, YunoAlerts.CHANNEL_PUSH_SERVICE)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Pop-up Pengingat Aktif")
-            .setContentText(intent?.getStringExtra(ReminderPopupActivity.EXTRA_BODY).orEmpty())
-            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openPi)
-            .build()
-
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(FG_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                startForeground(FG_ID, notif)
-            }
-        }
-
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -289,13 +258,7 @@ private fun OverlayFlashSmsCard(
 ) {
     val pal = LocalYunoPalette.current
     val wallPath = remember { prefs.customWallpaperPath }
-    val wallBitmap = remember(wallPath) {
-        if (wallPath.isNotBlank() && File(wallPath).isFile) {
-            runCatching { BitmapFactory.decodeFile(wallPath)?.asImageBitmap() }.getOrNull()
-        } else {
-            null
-        }
-    }
+    val wallBitmap = com.myprivatebot.mobile.ui.rememberSampledBitmap(wallPath, 1080)
     val nowClock = remember { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()) }
 
     Box(

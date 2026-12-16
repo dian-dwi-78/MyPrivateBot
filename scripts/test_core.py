@@ -94,7 +94,7 @@ async def run_core_tests():
             os.environ["DASHBOARD_NETWORK_POLICY"] = "lan"
             assert is_allowed_dashboard_ip("127.0.0.1") is True
             assert is_allowed_dashboard_ip("192.168.1.50") is True
-            assert is_allowed_dashboard_ip("100.71.125.76") is True
+            assert is_allowed_dashboard_ip("100.64.10.5") is True
             assert is_allowed_dashboard_ip("8.8.8.8") is False
             os.environ["DASHBOARD_NETWORK_POLICY"] = "localhost"
             assert is_allowed_dashboard_ip("192.168.1.50") is False
@@ -540,8 +540,75 @@ async def run_core_tests():
                 assert r_csv_ok.status_code == 200 and "Lunch test" in r_csv_ok.text
                 print("[PASS] 15. Pro Finance API, SI-16 Guard, Budgets/Goals/CSV Verified")
 
+                # 16. Editable Agenda Templates, Web Schedule Edit, Grounded Briefing, Persona System Copy & Desktop Test Popup
+                r_ag_tpl = await client.post("/v1/agenda/template", headers=csrf_headers, json={
+                    "empty_template": "Agenda {label}: tidak ada agenda tercatat.",
+                    "header_template": "Ringkasan Terjadwal ({label}):",
+                })
+                assert r_ag_tpl.status_code == 200 and "Ringkasan Terjadwal" in r_ag_tpl.json()["header_template"]
+                r_ag_txt = await client.get("/v1/agenda?range_spec=hari%20ini", headers=csrf_headers)
+                assert r_ag_txt.status_code == 200 and ("tidak ada agenda tercatat" in r_ag_txt.json()["agenda_text"] or "Ringkasan Terjadwal" in r_ag_txt.json()["agenda_text"])
+                await client.post("/v1/agenda/template", headers=csrf_headers, json={"reset_default": True})
+
+                # Web PATCH /v1/reminders/{id}
+                r_rem_cre = await client.post("/v1/reminders", headers=csrf_headers, json={
+                    "confirmed": True,
+                    "rule": {"kind": "reminder", "title": "Rapat Awal", "freq": "daily", "start_time": "08:00"},
+                })
+                assert r_rem_cre.status_code == 200
+                web_rid = r_rem_cre.json()["reminder_id"]
+                r_rem_ed = await client.patch(f"/v1/reminders/{web_rid}", headers=csrf_headers, json={
+                    "message": "Rapat Revisi",
+                    "start_time": "08:45",
+                })
+                assert r_rem_ed.status_code == 200 and "Rapat Revisi" in r_rem_ed.json()["summary"]
+                await client.delete(f"/v1/reminders/{web_rid}", headers=csrf_headers)
+
+                # Grounded Morning Briefing + persona-aware busy expiry copy
+                import core.scheduler as core_sched
+                await db.add_todo(title="Cek backup harian server", project="Ops", priority="high")
+                captured_brief = {}
+                orig_b_gen = core_sched.llm_provider.generate
+
+                async def _mock_brief_gen(**kwargs):
+                    captured_brief.update(kwargs)
+                    return ("Fokus utama hari ini: Cek backup harian server.", False)
+
+                core_sched.llm_provider.generate = _mock_brief_gen
+                try:
+                    res_b = await core_sched.execute_proactive_rule_dict(
+                        {
+                            "rule_id": None,
+                            "name": "Briefing Pagi",
+                            "trigger_type": "schedule",
+                            "context_prompt": "Sapa singkat lalu beri ringkasan.",
+                            "include_briefing_card": True,
+                        },
+                        force_test=True,
+                    )
+                finally:
+                    core_sched.llm_provider.generate = orig_b_gen
+                assert "<data_asli_hari_ini>" in captured_brief.get("user_prompt", "")
+                assert "Cek backup harian server" in captured_brief.get("user_prompt", "")
+                assert "DILARANG KERAS mengarang" in captured_brief.get("user_prompt", "")
+                assert "Cek backup harian server" in (res_b.get("message") or "")
+
+                await db.set_active_persona("coach")
+                await db.fetch_and_mark_desktop_outbox(limit=50)
+                await core_sched.expire_busy_mode()
+                coach_out = await db.fetch_and_mark_desktop_outbox(limit=10)
+                assert any("prioritas" in (row.get("content") or "").lower() for row in coach_out)
+                await db.set_active_persona("assistant")
+
+                # Desktop test-popup button backend
+                r_dtp = await client.post("/v1/dashboard/desktop/test-popup", headers=csrf_headers)
+                assert r_dtp.status_code == 200 and r_dtp.json().get("status") == "queued"
+                dtp_out = await db.fetch_and_mark_desktop_outbox(limit=10)
+                assert any((row.get("meta") or {}).get("popup") is True and "pop-up" in (row.get("content") or "").lower() for row in dtp_out)
+                print("[PASS] 16. Editable Agenda Templates, Web Schedule Edit, Grounded Briefing & Desktop Test Popup Verified")
+
             print("=====================================================================")
-            print("   ALL 15 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
+            print("   ALL 16 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path

@@ -579,6 +579,7 @@
               <button id="btn-ks-off">Matikan Kill Switch (TOTP)</button>
               <button id="btn-sleep-toggle">Toggle Mode Tidur</button>
               <button id="btn-stranger-llm-toggle">Mode Stranger: Canned</button>
+              <button id="btn-test-desktop-popup" type="button">Tes Pop-up Desktop</button>
               <button id="btn-pair-gen" class="primary">+ Buat Pairing Code (5 Menit)</button>
             </div>
             <p id="pair-output" class="mono" style="margin-top: 12px; color: var(--ok);"></p>
@@ -1324,10 +1325,26 @@
                 <option value="besok">Besok</option>
                 <option value="minggu ini">7 Hari ke Depan</option>
               </select>
-              <button id="btn-sched-agenda" class="icon-btn">Muat Agenda</button>
+              <button id="btn-sched-agenda-edit" type="button" class="icon-btn">Edit Kata</button>
+              <button id="btn-sched-agenda" type="button" class="icon-btn">Muat Agenda</button>
             </div>
           </div>
-          <pre id="sched-agenda-box" class="mono" style="white-space: pre-wrap; background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; color: var(--text);">Pilih rentang waktu lalu klik Muat Agenda.</pre>
+          <div id="sched-agenda-editor" class="fin-panel hidden" style="margin-bottom: 12px;">
+            <div style="margin-bottom: 10px;">
+              <label for="in-agenda-empty-tpl">Teks Saat Agenda Kosong (gunakan <code class="mono">{label}</code> untuk rentang tanggal)</label>
+              <input id="in-agenda-empty-tpl" type="text" placeholder="📅 **Agenda {label}:** Kosong / tidak ada jadwal terdaftar." />
+            </div>
+            <div style="margin-bottom: 10px;">
+              <label for="in-agenda-header-tpl">Header Saat Ada Jadwal (gunakan <code class="mono">{label}</code>)</label>
+              <input id="in-agenda-header-tpl" type="text" placeholder="📅 **Agenda &amp; Pengingat — {label}:**" />
+            </div>
+            <div class="row" style="justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
+              <button id="btn-agenda-tpl-reset" type="button">Reset Default</button>
+              <button id="btn-agenda-tpl-cancel" type="button">Tutup</button>
+              <button id="btn-agenda-tpl-save" type="button" class="primary">Simpan Kata</button>
+            </div>
+          </div>
+          <div id="sched-agenda-box" style="white-space: pre-wrap; background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; color: var(--text); font-size: 0.9rem; line-height: 1.55;">Pilih rentang waktu lalu klik Muat Agenda.</div>
         </div>
 
         <div class="card">
@@ -1992,6 +2009,18 @@
       await api("/control", "POST", { action: currentStrangerLlmState ? "stranger_llm_off" : "stranger_llm_on" });
       loadOverview();
     };
+    const _btnTestDesktopPopup = document.getElementById("btn-test-desktop-popup");
+    if (_btnTestDesktopPopup) {
+      _btnTestDesktopPopup.onclick = async () => {
+        const outEl = document.getElementById("pair-output");
+        try {
+          const r = await api("/desktop/test-popup", "POST");
+          outEl.textContent = `Tes pop-up desktop dikirim (outbox #${r.outbox_id}).`;
+        } catch (e) {
+          outEl.textContent = "Gagal mengirim tes pop-up: " + e.message;
+        }
+      };
+    }
     document.getElementById("btn-pair-gen").onclick = async () => {
       const r = await api("/pairing-codes", "POST");
       document.getElementById("pair-output").textContent =
@@ -4100,9 +4129,35 @@
           };
           tdAct.appendChild(btnToggle);
 
+          const btnEdit = document.createElement("button");
+          btnEdit.className = "icon-btn";
+          btnEdit.style.marginRight = "5px";
+          btnEdit.textContent = "Edit";
+          btnEdit.onclick = () => {
+            window._editingProactiveRuleId = r.rule_id;
+            document.getElementById("proactive-name").value = r.name || "";
+            const pType = r.trigger_type || "schedule";
+            const pTypeEl = document.getElementById("proactive-type");
+            pTypeEl.value = pType;
+            pTypeEl.dispatchEvent(new Event("change"));
+            document.getElementById("proactive-time").value = r.time_hhmm || "07:00";
+            document.getElementById("proactive-idle-hours").value = String(r.idle_hours || 6);
+            document.getElementById("proactive-context").value = r.context_prompt || "";
+            document.getElementById("proactive-briefing").checked = !!r.include_briefing_card;
+            const wdSet = new Set(Array.isArray(r.weekdays) ? r.weekdays : []);
+            document.querySelectorAll("#proactive-weekdays input").forEach(cb => {
+              cb.checked = wdSet.has(parseInt(cb.value, 10));
+            });
+            document.getElementById("btn-proactive-save").textContent = "Update Aturan AI";
+            const box = document.getElementById("proactive-create-box");
+            box.classList.remove("hidden");
+            box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          };
+          tdAct.appendChild(btnEdit);
+
           const btnTest = document.createElement("button");
           btnTest.className = "ok-btn icon-btn";
-          btnTest.style.marginRight = r.is_builtin ? "0" : "5px";
+          btnTest.style.marginRight = "5px";
           btnTest.textContent = "Tes Pop-up";
           btnTest.onclick = async () => {
             btnTest.disabled = true;
@@ -4120,17 +4175,15 @@
           };
           tdAct.appendChild(btnTest);
 
-          if (!r.is_builtin) {
-            const btnDel = document.createElement("button");
-            btnDel.className = "danger icon-btn";
-            btnDel.textContent = "Hapus";
-            btnDel.onclick = async () => {
-              if (!confirm(`Hapus aturan check-in '${r.name}'?`)) return;
-              await api(`/proactive-rules/${r.rule_id}`, "DELETE");
-              await loadProactiveRules();
-            };
-            tdAct.appendChild(btnDel);
-          }
+          const btnDelRule = document.createElement("button");
+          btnDelRule.className = "danger icon-btn";
+          btnDelRule.textContent = "Hapus";
+          btnDelRule.onclick = async () => {
+            if (!confirm(`Hapus aturan check-in '${r.name}'?`)) return;
+            await api(`/proactive-rules/${r.rule_id}`, "DELETE");
+            await loadProactiveRules();
+          };
+          tdAct.appendChild(btnDelRule);
 
           tr.appendChild(tdAct);
           tbody.appendChild(tr);
@@ -4140,15 +4193,105 @@
       }
     }
 
+    function renderFormattedAgendaText(targetEl, rawText) {
+      targetEl.replaceChildren();
+      const lines = String(rawText || "").split("\n");
+      lines.forEach((line, idx) => {
+        if (idx > 0) targetEl.appendChild(document.createElement("br"));
+        const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+        let lastIdx = 0;
+        let m;
+        while ((m = tokenRe.exec(line)) !== null) {
+          if (m.index > lastIdx) {
+            targetEl.appendChild(document.createTextNode(line.slice(lastIdx, m.index)));
+          }
+          const tok = m[0];
+          if (tok.startsWith("**")) {
+            const strong = document.createElement("strong");
+            strong.textContent = tok.slice(2, -2);
+            targetEl.appendChild(strong);
+          } else {
+            const code = document.createElement("code");
+            code.className = "mono";
+            code.style.background = "rgba(128,128,128,0.14)";
+            code.style.padding = "1px 5px";
+            code.style.borderRadius = "5px";
+            code.textContent = tok.slice(1, -1);
+            targetEl.appendChild(code);
+          }
+          lastIdx = tokenRe.lastIndex;
+        }
+        if (lastIdx < line.length) {
+          targetEl.appendChild(document.createTextNode(line.slice(lastIdx)));
+        }
+      });
+    }
+
     async function loadAgendaBox() {
       const box = document.getElementById("sched-agenda-box");
       const range = document.getElementById("sched-agenda-range").value || "hari ini";
       try {
         const d = await apiV1("/agenda?range_spec=" + encodeURIComponent(range));
-        box.textContent = d.agenda_text || "Tidak ada agenda.";
+        renderFormattedAgendaText(box, d.agenda_text || "Tidak ada agenda.");
+        const emptyIn = document.getElementById("in-agenda-empty-tpl");
+        const hdrIn = document.getElementById("in-agenda-header-tpl");
+        if (emptyIn && d.empty_template !== undefined) emptyIn.value = d.empty_template;
+        if (hdrIn && d.header_template !== undefined) hdrIn.value = d.header_template;
       } catch (e) {
         box.textContent = `Gagal memuat agenda: ${e.message}`;
       }
+    }
+
+    const _btnAgEdit = document.getElementById("btn-sched-agenda-edit");
+    if (_btnAgEdit) {
+      _btnAgEdit.onclick = async () => {
+        const ed = document.getElementById("sched-agenda-editor");
+        const willOpen = ed.classList.contains("hidden");
+        ed.classList.toggle("hidden", !willOpen);
+        if (willOpen) {
+          try {
+            const t = await apiV1("/agenda/template");
+            document.getElementById("in-agenda-empty-tpl").value = t.empty_template || "";
+            document.getElementById("in-agenda-header-tpl").value = t.header_template || "";
+          } catch (_) {}
+        }
+      };
+    }
+    const _btnAgCancel = document.getElementById("btn-agenda-tpl-cancel");
+    if (_btnAgCancel) {
+      _btnAgCancel.onclick = () => document.getElementById("sched-agenda-editor").classList.add("hidden");
+    }
+    const _btnAgSave = document.getElementById("btn-agenda-tpl-save");
+    if (_btnAgSave) {
+      _btnAgSave.onclick = async () => {
+        const emptyTpl = document.getElementById("in-agenda-empty-tpl").value.trim();
+        const hdrTpl = document.getElementById("in-agenda-header-tpl").value.trim();
+        if (!emptyTpl || !hdrTpl) {
+          alert("Teks saat kosong dan header tidak boleh kosong.");
+          return;
+        }
+        try {
+          await apiV1("/agenda/template", "POST", { empty_template: emptyTpl, header_template: hdrTpl });
+          document.getElementById("sched-agenda-editor").classList.add("hidden");
+          await loadAgendaBox();
+        } catch (e) {
+          alert("Gagal menyimpan kata agenda: " + e.message);
+        }
+      };
+    }
+    const _btnAgReset = document.getElementById("btn-agenda-tpl-reset");
+    if (_btnAgReset) {
+      _btnAgReset.onclick = async () => {
+        try {
+          await apiV1("/agenda/template", "POST", { reset_default: true });
+          await loadAgendaBox();
+          const t = await apiV1("/agenda/template");
+          document.getElementById("in-agenda-empty-tpl").value = t.empty_template || "";
+          document.getElementById("in-agenda-header-tpl").value = t.header_template || "";
+        } catch (e) {
+          alert("Gagal mereset kata agenda: " + e.message);
+        }
+      };
     }
 
     async function loadSchedulesList() {
@@ -4248,6 +4391,34 @@
             tdAct.appendChild(btnRes);
           }
 
+          const btnSchedEdit = document.createElement("button");
+          btnSchedEdit.className = "icon-btn";
+          btnSchedEdit.style.marginRight = "5px";
+          btnSchedEdit.textContent = "Edit";
+          btnSchedEdit.onclick = async () => {
+            let parsedRule = {};
+            try { parsedRule = JSON.parse(r.rule_json || "{}"); } catch (_) {}
+            const newTitle = prompt("Judul jadwal / pengingat:", r.message || "");
+            if (newTitle === null || !newTitle.trim()) return;
+            const curTime = parsedRule.start_time || "07:00";
+            const newTime = prompt("Jam lokal (HH:MM):", curTime);
+            if (newTime === null || !newTime.trim()) return;
+            const curFreq = parsedRule.freq || "once";
+            const newFreq = prompt("Frekuensi (once / daily / weekly / monthly):", curFreq);
+            if (newFreq === null || !newFreq.trim()) return;
+            try {
+              await apiV1(`/reminders/${r.id}`, "PATCH", {
+                message: newTitle.trim(),
+                start_time: newTime.trim(),
+                freq: newFreq.trim().toLowerCase(),
+              });
+              loadSchedulesPage();
+            } catch (e) {
+              alert("Gagal mengubah jadwal: " + e.message);
+            }
+          };
+          tdAct.appendChild(btnSchedEdit);
+
           const btnDel = document.createElement("button");
           btnDel.className = "danger icon-btn";
           btnDel.textContent = "Hapus";
@@ -4329,12 +4500,20 @@
     const _btnPToggleForm = document.getElementById("btn-proactive-toggle-form");
     if (_btnPToggleForm) {
       _btnPToggleForm.onclick = () => {
+        window._editingProactiveRuleId = null;
+        document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
+        document.getElementById("proactive-name").value = "";
+        document.getElementById("proactive-context").value = "";
+        document.getElementById("proactive-briefing").checked = false;
+        document.querySelectorAll("#proactive-weekdays input").forEach(cb => { cb.checked = false; });
         document.getElementById("proactive-create-box").classList.toggle("hidden");
       };
     }
     const _btnPCancel = document.getElementById("btn-proactive-cancel");
     if (_btnPCancel) {
       _btnPCancel.onclick = () => {
+        window._editingProactiveRuleId = null;
+        document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
         document.getElementById("proactive-create-box").classList.add("hidden");
         document.getElementById("proactive-form-err").textContent = "";
       };
@@ -4380,7 +4559,7 @@
           return;
         }
         try {
-          await api("/proactive-rules", "POST", {
+          const payload = {
             name,
             trigger_type: triggerType,
             time_hhmm: triggerType === "schedule" ? timeHhmm : null,
@@ -4388,8 +4567,14 @@
             idle_hours: triggerType === "idle" ? idleHours : null,
             context_prompt: contextPrompt,
             include_briefing_card: includeBriefingCard,
-            enabled: true,
-          });
+          };
+          if (window._editingProactiveRuleId) {
+            await api(`/proactive-rules/${window._editingProactiveRuleId}`, "PATCH", payload);
+          } else {
+            await api("/proactive-rules", "POST", { ...payload, enabled: true });
+          }
+          window._editingProactiveRuleId = null;
+          document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
           document.getElementById("proactive-name").value = "";
           document.getElementById("proactive-context").value = "";
           document.getElementById("proactive-briefing").checked = false;

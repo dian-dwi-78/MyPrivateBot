@@ -89,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -97,6 +98,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -146,8 +148,11 @@ import com.myprivatebot.mobile.ui.theme.LocalYunoPalette
 import com.myprivatebot.mobile.ui.theme.YunoPalette
 import com.myprivatebot.mobile.widget.YunoGlanceWidget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -166,19 +171,40 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String)
     cm?.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
+private fun decodeSampledBitmap(path: String, maxDim: Int): ImageBitmap? {
+    if (path.isBlank()) return null
+    val f = File(path)
+    if (!f.isFile) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var inSample = 1
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxSide > maxDim && maxDim > 0) {
+            while ((maxSide / (inSample * 2)) >= maxDim) {
+                inSample *= 2
+            }
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = inSample }
+        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+    }.getOrNull()
+}
+
+@Composable
+internal fun rememberSampledBitmap(path: String, maxDim: Int): ImageBitmap? {
+    val state by produceState<ImageBitmap?>(initialValue = null, key1 = path, key2 = maxDim) {
+        value = if (path.isBlank()) null else withContext(Dispatchers.IO) { decodeSampledBitmap(path, maxDim) }
+    }
+    return state
+}
+
 @Composable
 internal fun BrandAvatar(
     presetKey: String,
     customAvatarPath: String,
     size: Dp,
 ) {
-    val customBitmap = remember(customAvatarPath) {
-        if (customAvatarPath.isNotBlank() && File(customAvatarPath).isFile) {
-            runCatching { BitmapFactory.decodeFile(customAvatarPath)?.asImageBitmap() }.getOrNull()
-        } else {
-            null
-        }
-    }
+    val customBitmap = rememberSampledBitmap(customAvatarPath, 256)
     val pal = LocalYunoPalette.current
     Box(
         modifier = Modifier
@@ -425,50 +451,75 @@ fun YunoMobileApp(
         }
     }
 
-    suspend fun syncAll() {
+    val syncMutex = remember { Mutex() }
+    var lastSyncAtMs by remember { mutableStateOf(0L) }
+
+    suspend fun syncAll(force: Boolean = true) {
         val u = prefs.serverUrl
         val t = prefs.bearerToken
         if (u.isBlank() || t.isBlank()) {
             selectedTab = 4
             return
         }
+        val nowMs = System.currentTimeMillis()
+        if (!force && syncMutex.isLocked) return
+        if (!force && (nowMs - lastSyncAtMs) < 4_000L) return
+
+        syncMutex.lock()
         try {
             val st = YunoApiClient.fetchState(u, t)
             state = st
             prefs.saveCachedWidgetState(st.toCachedWidgetState())
 
-            val remoteHist = runCatching { YunoApiClient.fetchHistory(u, t, 40) }.getOrNull()
-            if (remoteHist != null) {
-                val maxId = remoteHist.maxOfOrNull { it.id } ?: 0L
-                if (maxId > latestRemoteMsgId) latestRemoteMsgId = maxId
-                val remoteWms = runCatching { YunoApiClient.fetchClearWatermarks(u, t) }.getOrNull()
-                val clearBefore = if (remoteWms != null) {
-                    val rw = remoteWms[st.activePersonaSlug.lowercase()] ?: 0L
-                    prefs.setChatClearBeforeId(st.activePersonaSlug, rw)
-                    rw
-                } else {
-                    prefs.getChatClearBeforeId(st.activePersonaSlug)
+            coroutineScope {
+                val histDef = async { runCatching { YunoApiClient.fetchHistory(u, t, 40) }.getOrNull() }
+                val wmDef = async { runCatching { YunoApiClient.fetchClearWatermarks(u, t) }.getOrNull() }
+                val aprDef = async { runCatching { YunoApiClient.listApprovals(u, t, "pending") }.getOrNull() }
+                val notifDef = async { runCatching { YunoApiClient.fetchNotificationsSummary(u, t, onlyImpFilter) }.getOrNull() }
+                val finDef = async { runCatching { YunoApiClient.fetchFinanceSummary(u, t) }.getOrNull() }
+                val agDef = async { runCatching { YunoApiClient.fetchAgenda(u, t) }.getOrNull() }
+                val proRulesDef = async { runCatching { YunoApiClient.fetchProactiveRules(u, t) }.getOrNull() }
+                val proSetDef = async { runCatching { YunoApiClient.fetchProactiveSettings(u, t) }.getOrNull() }
+                val todosDef = async { runCatching { YunoApiClient.fetchTodos(u, t, true) }.getOrNull() }
+                val pushDef = async { runCatching { YunoApiClient.fetchPushConfig(u, t) }.getOrNull() }
+
+                val remoteHist = histDef.await()
+                val remoteWms = wmDef.await()
+                if (remoteHist != null) {
+                    val maxId = remoteHist.maxOfOrNull { it.id } ?: 0L
+                    if (maxId > latestRemoteMsgId) latestRemoteMsgId = maxId
+                    val clearBefore = if (remoteWms != null) {
+                        val rw = remoteWms[st.activePersonaSlug.lowercase()] ?: 0L
+                        prefs.setChatClearBeforeId(st.activePersonaSlug, rw)
+                        rw
+                    } else {
+                        prefs.getChatClearBeforeId(st.activePersonaSlug)
+                    }
+                    hasHiddenChatHistory = clearBefore > 0L
+                    val visible = remoteHist.filter { it.id <= 0L || it.id > clearBefore }
+                    chatMessages = visible
+                    prefs.saveChatHistory(visible)
                 }
-                hasHiddenChatHistory = clearBefore > 0L
-                val visible = remoteHist.filter { it.id <= 0L || it.id > clearBefore }
-                chatMessages = visible
-                prefs.saveChatHistory(visible)
+
+                aprDef.await()?.let { approvals = it }
+                notifDef.await()?.let { phoneNotifs = it }
+                finDef.await()?.let { financeData = it }
+                agDef.await()?.let { agendaData = it }
+                proRulesDef.await()?.let { proactiveRules = it }
+                proSetDef.await()?.let { proactiveSettings = it }
+                todosDef.await()?.let { todosList = it }
+                pushDef.await()?.let { pushConfig = it }
             }
 
-            approvals = YunoApiClient.listApprovals(u, t, "pending")
-            phoneNotifs = YunoApiClient.fetchNotificationsSummary(u, t, onlyImpFilter)
-            financeData = runCatching { YunoApiClient.fetchFinanceSummary(u, t) }.getOrNull()
-            agendaData = runCatching { YunoApiClient.fetchAgenda(u, t) }.getOrNull()
-            proactiveRules = runCatching { YunoApiClient.fetchProactiveRules(u, t) }.getOrDefault(proactiveRules)
-            proactiveSettings = runCatching { YunoApiClient.fetchProactiveSettings(u, t) }.getOrDefault(proactiveSettings)
-            todosList = runCatching { YunoApiClient.fetchTodos(u, t, true) }.getOrDefault(todosList)
-            pushConfig = runCatching { YunoApiClient.fetchPushConfig(u, t) }.getOrNull()
             ReminderAlarmScheduler.syncAlarms(context, agendaData?.schedules ?: st.upcomingSchedules)
             YunoPushService.syncServiceState(context)
+            lastSyncAtMs = System.currentTimeMillis()
             statusBanner = ""
-            YunoGlanceWidget().updateAll(context)
+            runCatching { YunoGlanceWidget().updateAll(context) }
         } catch (e: Exception) {
             statusBanner = e.message ?: "Gagal terhubung ke server"
+        } finally {
+            syncMutex.unlock()
         }
     }
 
@@ -618,13 +669,7 @@ fun YunoMobileApp(
     val currentSt = state
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
-    val wallBitmap = remember(wallpaperPath) {
-        if (wallpaperPath.isNotBlank() && File(wallpaperPath).isFile) {
-            runCatching { BitmapFactory.decodeFile(wallpaperPath)?.asImageBitmap() }.getOrNull()
-        } else {
-            null
-        }
-    }
+    val wallBitmap = rememberSampledBitmap(wallpaperPath, 1080)
 
     Box(modifier = Modifier.fillMaxSize().background(pal.bg)) {
         if (wallBitmap != null) {
@@ -711,7 +756,7 @@ fun YunoMobileApp(
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1; scope.launch { syncAll() } },
+                        onClick = { selectedTab = 1; scope.launch { syncAll(force = false) } },
                         colors = navColors,
                         icon = {
                             BadgedBox(
@@ -734,7 +779,7 @@ fun YunoMobileApp(
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
-                        onClick = { selectedTab = 2; scope.launch { syncAll() } },
+                        onClick = { selectedTab = 2; scope.launch { syncAll(force = false) } },
                         colors = navColors,
                         icon = {
                             BadgedBox(
@@ -757,7 +802,7 @@ fun YunoMobileApp(
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
-                        onClick = { selectedTab = 3; scope.launch { syncAll() } },
+                        onClick = { selectedTab = 3; scope.launch { syncAll(force = false) } },
                         colors = navColors,
                         icon = {
                             Icon(
@@ -1012,6 +1057,25 @@ fun YunoMobileApp(
                             }.onFailure { statusBanner = it.message ?: "Gagal buat pengingat" }
                         }
                     },
+                    onUpdateSchedule = { rid, title, kind, freq, startTime, anchorDate, weekdays ->
+                        scope.launch {
+                            runCatching {
+                                val sum = YunoApiClient.updateSchedule(
+                                    prefs.serverUrl,
+                                    prefs.bearerToken,
+                                    rid,
+                                    title,
+                                    kind,
+                                    freq,
+                                    startTime,
+                                    anchorDate,
+                                    weekdays,
+                                )
+                                statusBanner = "Pengingat diperbarui: $sum"
+                                syncAll()
+                            }.onFailure { statusBanner = it.message ?: "Gagal ubah pengingat" }
+                        }
+                    },
                     onToggleScheduleStatus = { rid, nextSt ->
                         scope.launch {
                             runCatching {
@@ -1072,6 +1136,26 @@ fun YunoMobileApp(
                                 statusBanner = "Check-in Proaktif AI '$name' tersimpan."
                                 syncAll()
                             }.onFailure { statusBanner = it.message ?: "Gagal buat check-in AI" }
+                        }
+                    },
+                    onUpdateProactiveRule = { ruleId, name, triggerType, timeHhmm, weekdays, idleHours, contextPrompt, includeBriefing ->
+                        scope.launch {
+                            runCatching {
+                                YunoApiClient.updateProactiveRule(
+                                    prefs.serverUrl,
+                                    prefs.bearerToken,
+                                    ruleId,
+                                    name,
+                                    triggerType,
+                                    timeHhmm,
+                                    weekdays,
+                                    idleHours,
+                                    contextPrompt,
+                                    includeBriefing,
+                                )
+                                statusBanner = "Check-in Proaktif AI '$name' diperbarui."
+                                syncAll()
+                            }.onFailure { statusBanner = it.message ?: "Gagal perbarui check-in AI" }
                         }
                     },
                     onToggleProactiveRule = { ruleId, enabled ->
@@ -2111,12 +2195,14 @@ private fun FinanceAndAgendaTab(
     onToggleTodo: (Int, Boolean) -> Unit,
     onDeleteTodo: (Int) -> Unit,
     onCreateSchedule: (String, String, String, String, String, String?, List<Int>?) -> Unit,
+    onUpdateSchedule: (Int, String, String, String, String, String?, List<Int>?) -> Unit,
     onToggleScheduleStatus: (Int, String) -> Unit,
     onDeleteSchedule: (Int) -> Unit,
     onRecordTxn: (String, String, Int, Int?, Int?, String) -> Unit,
     onDoneAgenda: (Int) -> Unit,
     onSnoozeAgenda: (Int) -> Unit,
     onCreateProactiveRule: (String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
+    onUpdateProactiveRule: (Int, String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
     onToggleProactiveRule: (Int, Boolean) -> Unit,
     onTestProactiveRule: (Int) -> Unit,
     onDeleteProactiveRule: (Int) -> Unit,
@@ -2129,8 +2215,9 @@ private fun FinanceAndAgendaTab(
     var todoDraft by remember { mutableStateOf("") }
     var todoPrio by remember { mutableStateOf("MEDIUM") }
 
-    // Interactive Reminder/Schedule creator dialog state
+    // Interactive Reminder/Schedule creator & editor dialog state
     var showSchedDialog by remember { mutableStateOf(false) }
+    var editingSchedId by remember { mutableStateOf<Int?>(null) }
     var schedTitle by remember { mutableStateOf("") }
     var schedMode by remember { mutableStateOf("routine") } // single | routine
     var schedFreq by remember { mutableStateOf("weekly") } // daily | weekly | monthly
@@ -2145,8 +2232,9 @@ private fun FinanceAndAgendaTab(
     var schedDays by remember { mutableStateOf(setOf(0, 1, 2, 3, 4)) } // Mon..Fri default
     var schedNag by remember { mutableStateOf(true) }
 
-    // Proactive AI check-in rule creator state
+    // Proactive AI check-in rule creator & editor state
     var showProactiveDialog by remember { mutableStateOf(false) }
+    var editingProRuleId by remember { mutableStateOf<Int?>(null) }
     var proName by remember { mutableStateOf("") }
     var proTriggerType by remember { mutableStateOf("schedule") } // schedule | idle
     var proTime by remember { mutableStateOf("21:00") }
@@ -2289,13 +2377,32 @@ private fun FinanceAndAgendaTab(
         } else if (section == 1) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { showSchedDialog = true },
+                    onClick = {
+                        editingSchedId = null
+                        schedTitle = ""
+                        schedMode = "routine"
+                        schedFreq = "weekly"
+                        schedTime = "07:00"
+                        schedDays = setOf(0, 1, 2, 3, 4)
+                        schedNag = true
+                        showSchedDialog = true
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("+ Pengingat Biasa", fontSize = 12.sp, maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { showProactiveDialog = true },
+                    onClick = {
+                        editingProRuleId = null
+                        proName = ""
+                        proTriggerType = "schedule"
+                        proTime = "21:00"
+                        proDays = emptySet()
+                        proIdleHours = "6"
+                        proContext = ""
+                        proIncludeBriefing = false
+                        showProactiveDialog = true
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("+ Check-in AI", fontSize = 12.sp, maxLines = 1)
@@ -2408,18 +2515,34 @@ private fun FinanceAndAgendaTab(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
+                                        onClick = {
+                                            editingProRuleId = rule.ruleId
+                                            proName = rule.name
+                                            proTriggerType = rule.triggerType
+                                            proTime = rule.timeHhmm ?: "07:00"
+                                            proDays = rule.weekdays.toSet()
+                                            proIdleHours = (rule.idleHours ?: 6.0).let {
+                                                if (it == it.toLong().toDouble()) it.toLong().toString() else it.toString()
+                                            }
+                                            proContext = rule.contextPrompt
+                                            proIncludeBriefing = rule.includeBriefingCard
+                                            showProactiveDialog = true
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Edit", fontSize = 11.5.sp, maxLines = 1)
+                                    }
+                                    OutlinedButton(
                                         onClick = { onTestProactiveRule(rule.ruleId) },
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Text("Tes Pop-up", fontSize = 11.5.sp, maxLines = 1)
                                     }
-                                    if (!rule.isBuiltin) {
-                                        OutlinedButton(
-                                            onClick = { onDeleteProactiveRule(rule.ruleId) },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text("Hapus", color = pal.dangerText, fontSize = 11.5.sp, maxLines = 1)
-                                        }
+                                    OutlinedButton(
+                                        onClick = { onDeleteProactiveRule(rule.ruleId) },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Hapus", color = pal.dangerText, fontSize = 11.5.sp, maxLines = 1)
                                     }
                                 }
                             }
@@ -2482,6 +2605,22 @@ private fun FinanceAndAgendaTab(
                                         ) { Text("Snooze 15m", fontSize = 11.5.sp, maxLines = 1) }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                editingSchedId = s.id
+                                                schedTitle = s.message
+                                                schedMode = if (s.freq == "once") "single" else "routine"
+                                                schedFreq = if (s.freq == "once") "daily" else s.freq
+                                                schedTime = s.startTime.ifBlank { "07:00" }
+                                                if (s.anchorDate.isNotBlank()) schedDate = s.anchorDate
+                                                schedDays = s.byWeekday.toSet().ifEmpty { setOf(0, 1, 2, 3, 4) }
+                                                schedNag = s.kind == "nag"
+                                                showSchedDialog = true
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Edit", fontSize = 11.5.sp, maxLines = 1)
+                                        }
                                         OutlinedButton(
                                             onClick = {
                                                 val nextSt = if (s.status == "paused") "active" else "paused"
@@ -2658,8 +2797,11 @@ private fun FinanceAndAgendaTab(
 
     if (showSchedDialog) {
         AlertDialog(
-            onDismissRequest = { showSchedDialog = false },
-            title = { Text("Buat Pengingat Baru") },
+            onDismissRequest = {
+                editingSchedId = null
+                showSchedDialog = false
+            },
+            title = { Text(if (editingSchedId != null) "Edit Pengingat" else "Buat Pengingat Baru") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -2787,34 +2929,42 @@ private fun FinanceAndAgendaTab(
                     onClick = {
                         val cleanT = schedTitle.trim()
                         if (cleanT.isNotEmpty()) {
-                            onCreateSchedule(
-                                cleanT,
-                                schedMode,
-                                if (schedNag) "nag" else "reminder",
-                                if (schedMode == "single") "once" else schedFreq,
-                                schedTime,
-                                if (schedMode == "single") schedDate else null,
-                                if (schedMode == "routine" && schedFreq == "weekly") schedDays.sorted() else null,
-                            )
+                            val targetId = editingSchedId
+                            val targetKind = if (schedNag) "nag" else "reminder"
+                            val targetFreq = if (schedMode == "single") "once" else schedFreq
+                            val targetAnchor = if (schedMode == "single") schedDate else null
+                            val targetWds = if (schedMode == "routine" && schedFreq == "weekly") schedDays.sorted() else null
+                            if (targetId != null) {
+                                onUpdateSchedule(targetId, cleanT, targetKind, targetFreq, schedTime, targetAnchor, targetWds)
+                            } else {
+                                onCreateSchedule(cleanT, schedMode, targetKind, targetFreq, schedTime, targetAnchor, targetWds)
+                            }
+                            editingSchedId = null
                             schedTitle = ""
                             showSchedDialog = false
                         }
                     },
                     enabled = schedTitle.trim().isNotEmpty(),
                 ) {
-                    Text("Simpan")
+                    Text(if (editingSchedId != null) "Update" else "Simpan")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSchedDialog = false }) { Text("Batal") }
+                TextButton(onClick = {
+                    editingSchedId = null
+                    showSchedDialog = false
+                }) { Text("Batal") }
             },
         )
     }
 
     if (showProactiveDialog) {
         AlertDialog(
-            onDismissRequest = { showProactiveDialog = false },
-            title = { Text("Buat Check-in Proaktif AI") },
+            onDismissRequest = {
+                editingProRuleId = null
+                showProactiveDialog = false
+            },
+            title = { Text(if (editingProRuleId != null) "Edit Check-in Proaktif AI" else "Buat Check-in Proaktif AI") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -2903,15 +3053,33 @@ private fun FinanceAndAgendaTab(
                     (proTriggerType == "schedule" || (parsedIdle != null && parsedIdle > 0.0))
                 Button(
                     onClick = {
-                        onCreateProactiveRule(
-                            proName.trim(),
-                            proTriggerType,
-                            if (proTriggerType == "schedule") proTime else null,
-                            if (proTriggerType == "schedule") proDays.sorted() else emptyList(),
-                            if (proTriggerType == "idle") parsedIdle else null,
-                            proContext.trim(),
-                            proIncludeBriefing,
-                        )
+                        val targetRuleId = editingProRuleId
+                        val trigTime = if (proTriggerType == "schedule") proTime else null
+                        val trigDays = if (proTriggerType == "schedule") proDays.sorted() else emptyList()
+                        val trigIdle = if (proTriggerType == "idle") parsedIdle else null
+                        if (targetRuleId != null) {
+                            onUpdateProactiveRule(
+                                targetRuleId,
+                                proName.trim(),
+                                proTriggerType,
+                                trigTime,
+                                trigDays,
+                                trigIdle,
+                                proContext.trim(),
+                                proIncludeBriefing,
+                            )
+                        } else {
+                            onCreateProactiveRule(
+                                proName.trim(),
+                                proTriggerType,
+                                trigTime,
+                                trigDays,
+                                trigIdle,
+                                proContext.trim(),
+                                proIncludeBriefing,
+                            )
+                        }
+                        editingProRuleId = null
                         proName = ""
                         proContext = ""
                         proIncludeBriefing = false
@@ -2919,11 +3087,14 @@ private fun FinanceAndAgendaTab(
                     },
                     enabled = valid,
                 ) {
-                    Text("Simpan")
+                    Text(if (editingProRuleId != null) "Update" else "Simpan")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showProactiveDialog = false }) { Text("Batal") }
+                TextButton(onClick = {
+                    editingProRuleId = null
+                    showProactiveDialog = false
+                }) { Text("Batal") }
             },
         )
     }

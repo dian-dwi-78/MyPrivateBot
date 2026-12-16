@@ -110,11 +110,26 @@ object YunoAlerts {
         body: String,
     ) {
         val prefs = PrefsStore(context)
-        val notifId = if (reminderId > 0) (30000 + (reminderId % 10000)) else (System.currentTimeMillis() and 0x7FFF).toInt()
+        if (!prefs.markReminderAlertShownIfNew(reminderId, title, body)) {
+            return
+        }
+        val notifId = if (reminderId > 0) {
+            30000 + (reminderId % 10000)
+        } else {
+            35000 + (("${title.trim()}|${body.trim().take(60)}".hashCode() and 0x7FFF) % 10000)
+        }
         val popupIntent = ReminderPopupActivity.createIntent(context, reminderId, notifId, title, body)
 
         // Play custom ringtone if enabled
         ReminderAudioController.playIfEnabled(context, forcePreview = false)
+
+        // Show overlay pop-up first so notification doesn't spawn duplicate fullScreen Activity
+        var shownOverlay = false
+        if (prefs.reminderPopupEnabled) {
+            shownOverlay = runCatching {
+                ReminderOverlayService.show(context, reminderId, notifId, title, body)
+            }.getOrDefault(false)
+        }
 
         if (hasPostNotificationPermission(context)) {
             ensureChannels(context)
@@ -130,11 +145,14 @@ object YunoAlerts {
                 .setContentTitle(title.ifBlank { "Pengingat" })
                 .setContentText(body.lineSequence().firstOrNull().orEmpty().ifBlank { title })
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { title }))
-                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setPriority(if (shownOverlay) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setContentIntent(fullScreenPi)
-                .setFullScreenIntent(fullScreenPi, true)
                 .setAutoCancel(true)
+
+            if (prefs.reminderPopupEnabled && !shownOverlay) {
+                builder.setFullScreenIntent(fullScreenPi, true)
+            }
 
             if (reminderId > 0) {
                 val doneIntent = Intent(context, ReminderActionReceiver::class.java).apply {
@@ -168,14 +186,8 @@ object YunoAlerts {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         }
 
-        // Launch Flash-SMS style popup card: prefer WindowManager overlay (works even when closed), fallback to Activity
-        if (prefs.reminderPopupEnabled) {
-            val shownOverlay = runCatching {
-                ReminderOverlayService.show(context, reminderId, notifId, title, body)
-            }.getOrDefault(false)
-            if (!shownOverlay) {
-                runCatching { context.startActivity(popupIntent) }
-            }
+        if (prefs.reminderPopupEnabled && !shownOverlay) {
+            runCatching { context.startActivity(popupIntent) }
         }
     }
 }

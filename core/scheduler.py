@@ -132,6 +132,42 @@ def _format_canned_choice(
         return res
 
 
+def _persona_system_copy(
+    persona: Optional[Dict[str, Any]],
+    event_key: str,
+    **kwargs: Any,
+) -> str:
+    p = persona or {}
+    slug = str(p.get("slug") or "assistant").strip().lower() or "assistant"
+    name = str(p.get("display_name") or BOT_NAME).strip()
+    cmd_pref = kwargs.get("prefix", PREFIX)
+    if slug == "coach":
+        bank = {
+            "missed_tail": f"Jadwal berikutnya sudah kutata ulang, {OWNER_NAME}. Ayo lanjutkan progresmu!",
+            "snooze": f"⏰ **Snooze Selesai [`#{kwargs.get('rid', '')}`]:** Waktunya eksekusi **{kwargs.get('msg', '')}** sekarang, {OWNER_NAME}!",
+            "nag": f"🔔 **Pengingat ({kwargs.get('cnt', 1)}/{kwargs.get('nag_max', 6)}) [`#{kwargs.get('rid', '')}`]:** **{kwargs.get('msg', '')}** masih menunggu aksimu! *(Ketik `{cmd_pref}done {kwargs.get('rid', '')}` jika tuntas)*",
+            "busy_expired": f"Sesi fokus berakhir, {OWNER_NAME}. Notifikasi kembali aktif — yuk cek prioritas berikutnya.",
+            "auto_focus": f"📅 **Auto-Focus Sync:** Kalender mencatat **{kwargs.get('title', '')}** hingga {kwargs.get('end_local', '')}. Mode fokus aktif agar progresmu terjaga.",
+        }
+    elif slug == "engineer":
+        bank = {
+            "missed_tail": "Next occurrence schedule recalculated.",
+            "snooze": f"⏰ **[Snooze Due #{kwargs.get('rid', '')}]** Eksekusi terjadwal: **{kwargs.get('msg', '')}**.",
+            "nag": f"🔔 **[Nag {kwargs.get('cnt', 1)}/{kwargs.get('nag_max', 6)} #{kwargs.get('rid', '')}]** **{kwargs.get('msg', '')}** belum dikonfirmasi. *(Ketik `{cmd_pref}done {kwargs.get('rid', '')}`)*",
+            "busy_expired": "Busy Mode berakhir. Normal alert delivery resumed.",
+            "auto_focus": f"📅 **Auto-Focus Sync:** Event kalender **{kwargs.get('title', '')}** aktif hingga {kwargs.get('end_local', '')}. Busy Mode enabled.",
+        }
+    else:
+        bank = {
+            "missed_tail": f"Jadwal berikutnya telah diperbarui oleh {name}.",
+            "snooze": f"⏰ **Snooze Selesai [`#{kwargs.get('rid', '')}`]:** {OWNER_NAME}, waktunya **{kwargs.get('msg', '')}** sekarang.",
+            "nag": f"🔔 **Pengingat ({kwargs.get('cnt', 1)}/{kwargs.get('nag_max', 6)}) [`#{kwargs.get('rid', '')}`]:** **{kwargs.get('msg', '')}** belum dikonfirmasi. *(Ketik `{cmd_pref}done {kwargs.get('rid', '')}` jika selesai)*",
+            "busy_expired": f"Busy Mode selesai. {name} kembali memantau pesan dan pengingat untuk {OWNER_NAME}.",
+            "auto_focus": f"📅 **Auto-Focus Sync:** Terdeteksi jadwal **{kwargs.get('title', '')}** sampai {kwargs.get('end_local', '')}. Busy Mode diaktifkan otomatis.",
+        }
+    return bank.get(event_key, "")
+
+
 # ==========================================
 # PHASE 7a DETERMINISTIC SCHEDULER TICK & CATCH-UP (FR-S7, FR-S9, FR-S11, FR-S12)
 # ==========================================
@@ -238,7 +274,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
             if lead_dt <= now_utc < fire_dt and lead_key not in _fired_leads:
                 _fired_leads.add(lead_key)
                 lead_msg = f"**Pengingat Awal Agenda ({lead_min} menit lagi — {p_name}):** Jadwal **{r['message']}** dimulai pada {format_local(fire_dt)}."
-                await db.enqueue_outbox(platform=plat, target_id=target, content=lead_msg)
+                await _dispatch_scheduled_reminder(plat, target, r["message"], lead_msg, p_slug, reminder_id=rid)
                 stats["lead_fired"] += 1
 
         # 2. Check if Due or Overdue
@@ -305,7 +341,7 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
 
     # Send consolidated missed summary if any (FR-S9)
     if missed_summaries:
-        tail_note = f"Jadwal berikutnya telah diperbarui oleh {p_name}."
+        tail_note = _persona_system_copy(active_persona, "missed_tail")
         summary_msg = (
             "📋 **Ringkasan Jadwal Terlewat (Saat Sistem Mati > 60 Menit):**\n"
             + "\n".join(missed_summaries)
@@ -332,7 +368,12 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                     await conn.commit()
                 finally:
                     await conn.close()
-                msg_snz = f"**Snooze Selesai [`#{occ['reminder_id']}`] ({p_name}):** Waktunya **{occ['message']}** sekarang."
+                msg_snz = _persona_system_copy(
+                    active_persona,
+                    "snooze",
+                    rid=occ["reminder_id"],
+                    msg=occ["message"],
+                )
                 await _dispatch_scheduled_reminder(plat, target, occ["message"], msg_snz, p_slug, reminder_id=int(occ["reminder_id"]))
                 stats["snooze_fired"] += 1
             continue
@@ -355,10 +396,13 @@ async def evaluate_schedules_tick(now_utc: Optional[datetime.datetime] = None) -
                 new_cnt = nag_cnt + 1
                 max_reached = new_cnt >= nag_max
                 await db.increment_occurrence_nag(occ["occurrence_id"], now_str, max_reached=max_reached)
-                nag_text = (
-                    f"**Nag Pengingat ({new_cnt}/{nag_max}) [`#{occ['reminder_id']}`] ({p_name}):** "
-                    f"**{occ['message']}** belum dikonfirmasi. "
-                    f"*(Ketik `{PREFIX}done {occ['reminder_id']}` jika sudah selesai)*"
+                nag_text = _persona_system_copy(
+                    active_persona,
+                    "nag",
+                    cnt=new_cnt,
+                    nag_max=nag_max,
+                    rid=occ["reminder_id"],
+                    msg=occ["message"],
                 )
                 await _dispatch_scheduled_reminder(plat, target, f"Nag: {occ['message']}", nag_text, p_slug, reminder_id=int(occ["reminder_id"]))
                 stats["nagged"] += 1
@@ -389,9 +433,7 @@ async def expire_busy_mode():
     await db.set_state("busy_active", "0")
     platform, target_id = await get_owner_active_target()
     active_persona = await db.get_active_persona()
-    p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
-    p_name = active_persona.get("display_name") or BOT_NAME
-    msg = f"[{p_name}] Busy Mode selesai. Notifikasi normal kembali aktif."
+    msg = _persona_system_copy(active_persona, "busy_expired")
     await db.enqueue_outbox(platform=platform, target_id=target_id, content=msg)
 
 async def sync_calendar_focus_to_busy_mode():
@@ -407,9 +449,12 @@ async def sync_calendar_focus_to_busy_mode():
         await db.set_state("busy_until", end_dt_utc.strftime("%Y-%m-%d %H:%M:%S"))
         platform, target_id = await get_owner_active_target()
         active_persona = await db.get_active_persona()
-        p_slug = (active_persona.get("slug") or "assistant").strip().lower() or "assistant"
-        p_name = active_persona.get("display_name") or BOT_NAME
-        content = f"**Auto-Focus Sync ({p_name}):** Agenda kalender **{ev_title}** terdeteksi sampai {format_local(end_dt_utc)}. Busy Mode diaktifkan otomatis."
+        content = _persona_system_copy(
+            active_persona,
+            "auto_focus",
+            title=ev_title,
+            end_local=format_local(end_dt_utc),
+        )
         await db.enqueue_outbox(platform=platform, target_id=target_id, content=content)
 
 async def _build_executive_briefing_card() -> str:
@@ -469,8 +514,27 @@ async def execute_proactive_rule_dict(
     if eff_gap is None and rule.get("trigger_type") == "idle":
         eff_gap = float(rule.get("idle_hours") or JEALOUSY_THRESHOLD_HOURS)
 
+    card = ""
+    if rule.get("include_briefing_card"):
+        try:
+            card = await _build_executive_briefing_card()
+        except Exception:
+            traceback.print_exc()
+
     rendered_ctx = _render_proactive_context(rule.get("context_prompt") or "", eff_gap)
-    prompt = f"[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE ({OWNER_NAME}): {rendered_ctx}] [MODE: SHORT]"
+    if card:
+        prompt = (
+            f"[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE ({OWNER_NAME}): {rendered_ctx}]\n"
+            f"[ATURAN KETAT ANTI-HALUSINASI: Sapa {OWNER_NAME} singkat 1-3 kalimat sesuai kepribadianmu dan HANYA rujuk fakta yang benar-benar ada di dalam <data_asli_hari_ini> di bawah. "
+            f"DILARANG KERAS mengarang jadwal, pertemuan, email, tugas, atau kejadian fiktif yang tidak tertulis di data. "
+            f"Jika kalender, jadwal, dan todo kosong, katakan hari ini senggang/kosong.]\n"
+            f"<data_asli_hari_ini>\n{card}\n</data_asli_hari_ini>\n[MODE: SHORT]"
+        )
+    else:
+        prompt = (
+            f"[INSTRUKSI SISTEM UNTUK PROAKTIF MESSAGE ({OWNER_NAME}): {rendered_ctx}] "
+            f"(Catatan fakta: JANGAN mengarang jadwal kalender, pertemuan, tugas, atau email palsu. Fokus hanya pada konteks di atas.) [MODE: SHORT]"
+        )
 
     reply_text = ""
     try:
@@ -496,13 +560,8 @@ async def execute_proactive_rule_dict(
         else:
             reply_text = p_fallback
 
-    full_msg = reply_text
-    if rule.get("include_briefing_card"):
-        try:
-            card = await _build_executive_briefing_card()
-            full_msg = f"{reply_text}\n\n{card}"
-        except Exception:
-            traceback.print_exc()
+    full_msg = f"{reply_text}\n\n{card}" if card else reply_text
+    push_body = full_msg if card else reply_text
 
     platform, target_id = await get_owner_active_target()
     owner_principal = await db.resolve_principal(platform, target_id)
@@ -533,7 +592,7 @@ async def execute_proactive_rule_dict(
         await emit_mobile_push(
             event_type="proactive_popup",
             title=str(rule.get("name") or f"{BOT_NAME} Check-in"),
-            body=reply_text,
+            body=push_body,
             extra={
                 "outbox_id": outbox_id,
                 "popup": True,

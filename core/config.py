@@ -114,6 +114,18 @@ BUILTIN_GEMINI_MODELS = [
         "tier": "Pro / Reasoning",
         "description": "Penalaran mendalam & coding kompleks (bergantung kuota akun).",
     },
+    {
+        "id": "gemini-3.1-pro-preview",
+        "label": "Gemini 3.1 Pro Preview",
+        "tier": "Frontier Reasoning",
+        "description": "Model preview dengan penalaran frontier.",
+    },
+    {
+        "id": "gemini-3.1-flash-lite-preview",
+        "label": "Gemini 3.1 Flash-Lite Preview",
+        "tier": "Fast Preview",
+        "description": "Preview model cepat & ringan generasi terbaru.",
+    },
 ]
 
 ADAPTER_SERVICE_TOKEN = os.getenv("ADAPTER_SERVICE_TOKEN", "").strip()

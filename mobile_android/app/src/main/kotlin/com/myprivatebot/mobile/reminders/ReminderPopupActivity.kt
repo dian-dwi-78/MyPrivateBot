@@ -175,13 +175,7 @@ private fun ReminderFlashCardScreen(
     onDismiss: () -> Unit,
 ) {
     val wallPath = remember { prefs.customWallpaperPath }
-    val wallBitmap = remember(wallPath) {
-        if (wallPath.isNotBlank() && File(wallPath).isFile) {
-            runCatching { BitmapFactory.decodeFile(wallPath)?.asImageBitmap() }.getOrNull()
-        } else {
-            null
-        }
-    }
+    val wallBitmap = com.myprivatebot.mobile.ui.rememberSampledBitmap(wallPath, 1080)
     val nowClock = remember {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }

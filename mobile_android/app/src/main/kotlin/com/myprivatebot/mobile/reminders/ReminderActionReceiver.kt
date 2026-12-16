@@ -41,20 +41,45 @@ class ReminderActionReceiver : BroadcastReceiver() {
         if (action == ACTION_ALARM_FIRE) {
             val title = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { brand } ?: brand
             val body = intent.getStringExtra(EXTRA_BODY).orEmpty()
-            if (body.isNotBlank()) {
-                YunoAlerts.showReminderNotification(context, reminderId, "$brand • $title", body)
-            }
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val u = prefs.serverUrl
                     val t = prefs.bearerToken
+                    var shouldShow = body.isNotBlank() &&
+                        (reminderId <= 0 || ReminderAlarmScheduler.isAlarmCachedActive(context, reminderId))
+
                     if (u.isNotBlank() && t.isNotBlank()) {
-                        runCatching { YunoApiClient.pollOutbox(u, t) }
-                        val st = YunoApiClient.fetchState(u, t)
-                        prefs.saveCachedWidgetState(st.toCachedWidgetState())
-                        ReminderAlarmScheduler.syncAlarms(context, st.upcomingSchedules)
-                        YunoGlanceWidget().updateAll(context)
+                        val st = runCatching { YunoApiClient.fetchState(u, t) }.getOrNull()
+                        if (st != null) {
+                            prefs.saveCachedWidgetState(st.toCachedWidgetState())
+                            ReminderAlarmScheduler.syncAlarms(context, st.upcomingSchedules)
+                            runCatching { YunoGlanceWidget().updateAll(context) }
+                            if (reminderId > 0) {
+                                val stillActive = st.upcomingSchedules.any {
+                                    it.id == reminderId && it.status == "active"
+                                }
+                                if (!stillActive) {
+                                    shouldShow = false
+                                    ReminderAlarmScheduler.cancelCachedAlarm(context, reminderId)
+                                }
+                            }
+                        }
+
+                        val outboxItems = runCatching { YunoApiClient.pollOutbox(u, t) }.getOrDefault(emptyList())
+                        outboxItems.forEach { item ->
+                            if (item.popup && prefs.markOutboxShownIfNew(item.id)) {
+                                if (reminderId > 0 && item.reminderId == reminderId) {
+                                    shouldShow = false
+                                }
+                                val itemTitle = item.title.ifBlank { brand }
+                                YunoAlerts.showReminderNotification(context, item.reminderId ?: 0, itemTitle, item.content)
+                            }
+                        }
+                    }
+
+                    if (shouldShow) {
+                        YunoAlerts.showReminderNotification(context, reminderId, "$brand • $title", body)
                     }
                 } catch (_: Throwable) {
                 } finally {

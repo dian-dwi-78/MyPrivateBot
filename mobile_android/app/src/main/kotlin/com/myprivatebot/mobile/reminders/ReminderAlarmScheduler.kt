@@ -61,6 +61,30 @@ object ReminderAlarmScheduler {
         prefs.edit().putString(KEY_LIST, arr.toString()).apply()
     }
 
+    fun isAlarmCachedActive(context: Context, reminderId: Int): Boolean {
+        if (reminderId <= 0) return false
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(KEY_LIST, "[]") ?: "[]") }.getOrDefault(JSONArray())
+        for (i in 0 until arr.length()) {
+            if (arr.getJSONObject(i).optInt("id", 0) == reminderId) return true
+        }
+        return false
+    }
+
+    fun cancelCachedAlarm(context: Context, reminderId: Int) {
+        if (reminderId <= 0) return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (am != null) cancelAlarm(context, am, reminderId)
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(KEY_LIST, "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val updated = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            if (obj.optInt("id", 0) != reminderId) updated.put(obj)
+        }
+        prefs.edit().putString(KEY_LIST, updated.toString()).commit()
+    }
+
     fun restoreFromCache(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return

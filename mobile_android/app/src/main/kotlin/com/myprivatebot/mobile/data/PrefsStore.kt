@@ -171,10 +171,47 @@ class PrefsStore(context: Context) {
             }
             if (ids.contains(outboxId)) return false
             ids.add(outboxId)
-            val trimmed = ids.takeLast(40)
+            val trimmed = ids.takeLast(60)
             val outArr = JSONArray()
             trimmed.forEach { outArr.put(it) }
-            prefs.edit().putString("seen_outbox_ids_json", outArr.toString()).apply()
+            prefs.edit().putString("seen_outbox_ids_json", outArr.toString()).commit()
+            return true
+        }
+    }
+
+    fun markReminderAlertShownIfNew(
+        reminderId: Int,
+        title: String,
+        body: String,
+        windowMs: Long = 90_000L,
+    ): Boolean {
+        val normTitle = title.trim().lowercase().take(60)
+        val normBody = body.trim().lowercase().take(120)
+        val fp = if (reminderId > 0) "rem:$reminderId:$normTitle" else "txt:$normTitle:$normBody"
+        val now = System.currentTimeMillis()
+        synchronized(queueLock) {
+            val raw = prefs.getString("recent_alert_fps_json", null)
+            val entries = mutableListOf<Pair<String, Long>>()
+            if (!raw.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val k = obj.optString("fp", "")
+                        val ts = obj.optLong("ts", 0L)
+                        if (k.isNotBlank() && (now - ts) < windowMs) {
+                            entries.add(k to ts)
+                        }
+                    }
+                }
+            }
+            if (entries.any { it.first == fp }) return false
+            entries.add(fp to now)
+            val outArr = JSONArray()
+            entries.takeLast(30).forEach { (k, ts) ->
+                outArr.put(JSONObject().put("fp", k).put("ts", ts))
+            }
+            prefs.edit().putString("recent_alert_fps_json", outArr.toString()).commit()
             return true
         }
     }

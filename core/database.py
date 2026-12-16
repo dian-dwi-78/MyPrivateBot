@@ -377,13 +377,25 @@ async def init_db():
                 now,
             ),
         ]
-        await conn.executemany('''
-            INSERT OR IGNORE INTO proactive_rules (
-                global_owner_id, slug, name, trigger_type, time_hhmm, weekdays_json,
-                idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', [(GLOBAL_OWNER_ID, *r) for r in builtin_rules])
+        async with conn.execute(
+            "SELECT value FROM bot_state WHERE key='proactive_builtin_seeded'"
+        ) as seed_cur:
+            seed_row = await seed_cur.fetchone()
+        async with conn.execute("SELECT COUNT(*) AS cnt FROM proactive_rules WHERE global_owner_id=?", (GLOBAL_OWNER_ID,)) as cnt_cur:
+            cnt_row = await cnt_cur.fetchone()
+            existing_rule_cnt = int(cnt_row["cnt"]) if cnt_row else 0
+
+        if not seed_row and existing_rule_cnt == 0:
+            await conn.executemany('''
+                INSERT OR IGNORE INTO proactive_rules (
+                    global_owner_id, slug, name, trigger_type, time_hhmm, weekdays_json,
+                    idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', [(GLOBAL_OWNER_ID, *r) for r in builtin_rules])
+        await conn.execute(
+            "INSERT OR IGNORE INTO bot_state (key, value) VALUES ('proactive_builtin_seeded', '1')"
+        )
 
         # 9. Audit Log (Append-Only Hash Chain -> SI-8)
         await conn.execute('''
@@ -3020,6 +3032,49 @@ async def set_schedule_status(rid: int, status: str, next_fire_at: Optional[str]
         await write_audit_log("owner", f"schedule_{status}", str(rid), {})
     return ok
 
+
+async def update_schedule_v2(
+    rid: int,
+    rule_dict: Dict[str, Any],
+    next_fire_utc_str: str,
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> bool:
+    """Updates an existing schedule/reminder definition and recalculates its next fire timestamp."""
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            """
+            UPDATE reminders
+            SET message=?, kind=?, rule_json=?, tz=?, remind_at=?, next_fire_at=?,
+                lead_minutes=?, nag_interval_min=?, nag_max=?
+            WHERE id=? AND global_owner_id=?
+            """,
+            (
+                rule_dict["title"],
+                rule_dict.get("kind", "reminder"),
+                json.dumps(rule_dict, ensure_ascii=False),
+                rule_dict.get("tz", "Asia/Jakarta"),
+                next_fire_utc_str,
+                next_fire_utc_str,
+                rule_dict.get("lead_minutes"),
+                int(rule_dict.get("nag_interval_min", 10)),
+                int(rule_dict.get("nag_max", 6)),
+                int(rid),
+                global_owner_id,
+            ),
+        )
+        ok = cur.rowcount > 0
+        await conn.commit()
+    finally:
+        await conn.close()
+    if ok:
+        await write_audit_log("owner", "schedule_updated", str(rid), {
+            "kind": rule_dict.get("kind"),
+            "freq": rule_dict.get("freq"),
+            "next_fire_at": next_fire_utc_str,
+        })
+    return ok
+
 async def upsert_occurrence(
     reminder_id: int,
     scheduled_at: str,
@@ -3891,16 +3946,68 @@ async def toggle_proactive_rule(rule_id: int, enabled: Optional[bool] = None) ->
     return await get_proactive_rule(rule_id)
 
 
+async def update_proactive_rule(
+    rule_id: int,
+    name: Optional[str] = None,
+    trigger_type: Optional[str] = None,
+    context_prompt: Optional[str] = None,
+    time_hhmm: Optional[str] = None,
+    weekdays: Optional[List[int]] = None,
+    idle_hours: Optional[float] = None,
+    include_briefing_card: Optional[bool] = None,
+    enabled: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    existing = await get_proactive_rule(rule_id)
+    if not existing:
+        return None
+    new_name = (name if name is not None else existing["name"]).strip()[:120]
+    if not new_name:
+        raise ValueError("Nama aturan check-in tidak boleh kosong.")
+    validated = _validate_proactive_rule_fields(
+        trigger_type if trigger_type is not None else existing["trigger_type"],
+        time_hhmm if time_hhmm is not None else existing.get("time_hhmm"),
+        weekdays if weekdays is not None else existing.get("weekdays"),
+        idle_hours if idle_hours is not None else existing.get("idle_hours"),
+        context_prompt if context_prompt is not None else existing["context_prompt"],
+    )
+    new_brief = existing["include_briefing_card"] if include_briefing_card is None else bool(include_briefing_card)
+    new_en = existing["enabled"] if enabled is None else bool(enabled)
+    conn = await get_db()
+    try:
+        await conn.execute(
+            """
+            UPDATE proactive_rules
+            SET name=?, trigger_type=?, time_hhmm=?, weekdays_json=?, idle_hours=?,
+                context_prompt=?, include_briefing_card=?, enabled=?
+            WHERE rule_id=? AND global_owner_id=?
+            """,
+            (
+                new_name,
+                validated["trigger_type"],
+                validated["time_hhmm"],
+                json.dumps(validated["weekdays"]),
+                validated["idle_hours"],
+                validated["context_prompt"],
+                1 if new_brief else 0,
+                1 if new_en else 0,
+                int(rule_id),
+                GLOBAL_OWNER_ID,
+            ),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+    return await get_proactive_rule(rule_id)
+
+
 async def delete_proactive_rule(rule_id: int) -> bool:
     existing = await get_proactive_rule(rule_id)
     if not existing:
         return False
-    if existing.get("is_builtin"):
-        raise ValueError("Aturan bawaan tidak dapat dihapus, cukup nonaktifkan toggle-nya.")
     conn = await get_db()
     try:
         cur = await conn.execute(
-            "DELETE FROM proactive_rules WHERE rule_id=? AND global_owner_id=? AND is_builtin=0",
+            "DELETE FROM proactive_rules WHERE rule_id=? AND global_owner_id=?",
             (int(rule_id), GLOBAL_OWNER_ID),
         )
         await conn.commit()

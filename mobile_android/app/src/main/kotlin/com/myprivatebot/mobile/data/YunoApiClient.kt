@@ -159,6 +159,11 @@ data class AgendaScheduleItem(
     val nextFireAt: String,
     val kind: String = "reminder",
     val summary: String = "",
+    val startTime: String = "",
+    val anchorDate: String = "",
+    val byWeekday: List<Int> = emptyList(),
+    val nagIntervalMin: Int = 10,
+    val nagMax: Int = 6,
 )
 
 data class AgendaData(
@@ -303,15 +308,26 @@ object YunoApiClient {
         done = o.optInt("done", 0) == 1 || o.optBoolean("done", false),
     )
 
-    private fun parseSchedule(s: JSONObject): AgendaScheduleItem = AgendaScheduleItem(
-        id = s.optInt("id", 0),
-        message = s.optString("message", ""),
-        status = s.optString("status", "active"),
-        freq = s.optString("freq", "once"),
-        nextFireAt = s.optString("next_fire_at", s.optString("remind_at", "")),
-        kind = s.optString("kind", "reminder"),
-        summary = s.optString("summary", ""),
-    )
+    private fun parseSchedule(s: JSONObject): AgendaScheduleItem {
+        val wdArr = s.optJSONArray("by_weekday") ?: JSONArray()
+        val wds = buildList {
+            for (i in 0 until wdArr.length()) add(wdArr.optInt(i, -1))
+        }.filter { it in 0..6 }
+        return AgendaScheduleItem(
+            id = s.optInt("id", 0),
+            message = s.optString("message", ""),
+            status = s.optString("status", "active"),
+            freq = s.optString("freq", "once"),
+            nextFireAt = s.optString("next_fire_at", s.optString("remind_at", "")),
+            kind = s.optString("kind", "reminder"),
+            summary = s.optString("summary", ""),
+            startTime = s.optString("start_time", ""),
+            anchorDate = s.optString("anchor_date", ""),
+            byWeekday = wds,
+            nagIntervalMin = s.optInt("nag_interval_min", 10),
+            nagMax = s.optInt("nag_max", 6),
+        )
+    }
 
     fun MobileStateResponse.toCachedWidgetState(): CachedWidgetState {
         val firstApr = pendingApprovals.firstOrNull()
@@ -702,6 +718,32 @@ object YunoApiClient {
         return res.optString("summary", "Jadwal tersimpan.")
     }
 
+    suspend fun updateSchedule(
+        baseUrl: String,
+        token: String,
+        reminderId: Int,
+        title: String,
+        kind: String,
+        freq: String,
+        startTime: String,
+        anchorDate: String?,
+        byWeekday: List<Int>?,
+    ): String {
+        val payload = JSONObject()
+            .put("title", title.trim())
+            .put("kind", kind)
+            .put("freq", freq)
+            .put("start_time", startTime)
+        if (!anchorDate.isNullOrBlank()) payload.put("anchor_date", anchorDate)
+        if (!byWeekday.isNullOrEmpty()) {
+            val arr = JSONArray()
+            byWeekday.forEach { arr.put(it) }
+            payload.put("by_weekday", arr)
+        }
+        val res = requestJson(baseUrl, "/v1/mobile/schedules/$reminderId", "PATCH", token, payload)
+        return res.optString("summary", "Jadwal diperbarui.")
+    }
+
     suspend fun setScheduleStatus(baseUrl: String, token: String, reminderId: Int, status: String) {
         requestJson(baseUrl, "/v1/mobile/schedules/$reminderId/status", "POST", token, JSONObject().put("status", status))
     }
@@ -793,6 +835,32 @@ object YunoApiClient {
         if (!timeHhmm.isNullOrBlank()) payload.put("time_hhmm", timeHhmm)
         if (idleHours != null) payload.put("idle_hours", idleHours)
         val res = requestJson(baseUrl, "/v1/mobile/proactive-rules", "POST", token, payload)
+        return parseProactiveRule(res.getJSONObject("rule"))
+    }
+
+    suspend fun updateProactiveRule(
+        baseUrl: String,
+        token: String,
+        ruleId: Int,
+        name: String,
+        triggerType: String,
+        timeHhmm: String?,
+        weekdays: List<Int>,
+        idleHours: Double?,
+        contextPrompt: String,
+        includeBriefingCard: Boolean,
+    ): ProactiveRuleItem {
+        val wArr = JSONArray()
+        weekdays.forEach { wArr.put(it) }
+        val payload = JSONObject()
+            .put("name", name.trim())
+            .put("trigger_type", triggerType)
+            .put("weekdays", wArr)
+            .put("context_prompt", contextPrompt.trim())
+            .put("include_briefing_card", includeBriefingCard)
+        if (!timeHhmm.isNullOrBlank()) payload.put("time_hhmm", timeHhmm)
+        if (idleHours != null) payload.put("idle_hours", idleHours)
+        val res = requestJson(baseUrl, "/v1/mobile/proactive-rules/$ruleId", "PATCH", token, payload)
         return parseProactiveRule(res.getJSONObject("rule"))
     }
 

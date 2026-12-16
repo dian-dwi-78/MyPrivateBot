@@ -134,6 +134,21 @@ async def verify_service_auth(
 # ==========================================
 # 3. LOCAL AGENDA RENDERER
 # ==========================================
+DEFAULT_AGENDA_EMPTY_TEMPLATE = "📅 **Agenda {label}:** Kosong / tidak ada jadwal terdaftar."
+DEFAULT_AGENDA_HEADER_TEMPLATE = "📅 **Agenda & Pengingat — {label}:**"
+
+
+async def get_agenda_templates() -> Dict[str, str]:
+    empty_tpl = (await db.get_state("agenda_empty_template", "") or "").strip() or DEFAULT_AGENDA_EMPTY_TEMPLATE
+    header_tpl = (await db.get_state("agenda_header_template", "") or "").strip() or DEFAULT_AGENDA_HEADER_TEMPLATE
+    return {
+        "empty_template": empty_tpl,
+        "header_template": header_tpl,
+        "default_empty_template": DEFAULT_AGENDA_EMPTY_TEMPLATE,
+        "default_header_template": DEFAULT_AGENDA_HEADER_TEMPLATE,
+    }
+
+
 async def render_local_agenda_text(range_spec: str = "hari ini") -> str:
     from core.schedule_engine import compute_next_occurrences
     from core.scheduler import _load_rule_from_row
@@ -186,10 +201,12 @@ async def render_local_agenda_text(range_spec: str = "hari ini") -> str:
                     t_str += f"–{rule.end_time}"
                 items.append((dt, f"- `{t_str} {TZ_LABEL}` **[{rule.kind.upper()} #{r['id']}]** {r['message']}"))
 
+    tpls = await get_agenda_templates()
     items.sort(key=lambda x: x[0])
     if not items:
-        return f"📅 **Agenda {label}:** Kosong / tidak ada jadwal terdaftar."
-    return f"📅 **Agenda & Pengingat — {label}:**\n" + "\n".join(x[1] for x in items)
+        return tpls["empty_template"].replace("{label}", label)
+    header = tpls["header_template"].replace("{label}", label)
+    return f"{header}\n" + "\n".join(x[1] for x in items)
 
 # ==========================================
 # 4. DETERMINISTIC COMMAND PARSER & ROUTER

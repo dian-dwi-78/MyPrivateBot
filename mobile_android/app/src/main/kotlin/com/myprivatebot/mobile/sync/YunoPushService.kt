@@ -43,13 +43,15 @@ class YunoPushService : Service() {
             val shouldRun = prefs.ssePushEnabled && prefs.serverUrl.isNotBlank() && prefs.bearerToken.isNotBlank()
             val intent = Intent(context, YunoPushService::class.java)
             if (shouldRun) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
                 }
             } else {
-                context.stopService(intent)
+                runCatching { context.stopService(intent) }
             }
         }
     }
@@ -74,16 +76,31 @@ class YunoPushService : Service() {
             .setContentIntent(openPi)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(FG_NOTIF_ID, notif)
+        val fgStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(FG_NOTIF_ID, notif)
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!fgStarted) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         if (sseJob?.isActive != true) {
             sseJob = serviceScope.launch { streamLoop() }
         }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        sseJob?.cancel()
+        stopSelf()
     }
 
     private suspend fun streamLoop() {

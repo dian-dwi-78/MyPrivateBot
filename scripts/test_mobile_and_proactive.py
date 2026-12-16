@@ -160,8 +160,41 @@ async def run_mobile_and_proactive_tests():
                 assert {"builtin_morning_briefing", "builtin_night_sleep", "builtin_idle_checkin"}.issubset(slugs)
                 morning = next(r for r in r_pr.json()["rules"] if r["slug"] == "builtin_morning_briefing")
 
-                # Built-in cannot be deleted, only toggled
-                assert (await client.delete(f"/v1/mobile/proactive-rules/{morning['rule_id']}", headers=mob_headers)).status_code == 400
+                # Built-in rules can be edited and deleted (and deleted built-ins stay deleted across init_db)
+                r_ed_bi = await client.patch(
+                    f"/v1/mobile/proactive-rules/{morning['rule_id']}",
+                    headers=mob_headers,
+                    json={"name": "Briefing Pagi Kustom", "time_hhmm": "07:15"},
+                )
+                assert r_ed_bi.status_code == 200 and r_ed_bi.json()["rule"]["time_hhmm"] == "07:15"
+                await client.patch(
+                    f"/v1/mobile/proactive-rules/{morning['rule_id']}",
+                    headers=mob_headers,
+                    json={"name": "Briefing Pagi (07:00)", "time_hhmm": "07:00"},
+                )
+
+                night = next(r for r in r_pr.json()["rules"] if r["slug"] == "builtin_night_sleep")
+                assert (await client.delete(f"/v1/mobile/proactive-rules/{night['rule_id']}", headers=mob_headers)).status_code == 200
+                await db.init_db()
+                r_pr_after = await client.get("/v1/mobile/proactive-rules", headers=mob_headers)
+                assert all(r["slug"] != "builtin_night_sleep" for r in r_pr_after.json()["rules"])
+
+                # Schedule create + PATCH edit via mobile API
+                r_ms = await client.post("/v1/mobile/schedules", headers=mob_headers, json={
+                    "title": "Standup Tim",
+                    "mode": "routine",
+                    "kind": "nag",
+                    "freq": "daily",
+                    "start_time": "09:00",
+                })
+                assert r_ms.status_code == 200
+                ms_id = r_ms.json()["reminder_id"]
+                r_ms_ed = await client.patch(f"/v1/mobile/schedules/{ms_id}", headers=mob_headers, json={
+                    "title": "Standup Tim Diubah",
+                    "start_time": "09:30",
+                })
+                assert r_ms_ed.status_code == 200 and "Standup Tim Diubah" in r_ms_ed.json()["summary"]
+                await client.delete(f"/v1/mobile/schedules/{ms_id}", headers=mob_headers)
                 assert (await client.post(
                     f"/v1/dashboard/proactive-rules/{morning['rule_id']}/toggle",
                     headers=csrf_headers,
@@ -243,6 +276,16 @@ async def run_mobile_and_proactive_tests():
                 r_wm2 = await client.get("/v1/dashboard/chat/clear-watermark")
                 assert r_wm2.status_code == 200 and "assistant" not in r_wm2.json()["watermarks"]
                 print("[PASS] 05. Quiet Hours, Health Self-Alerts & Clear Watermark Sync Verified")
+
+                # Mobile /models read + update parity
+                r_mst = await client.get("/v1/mobile/state", headers=mob_headers)
+                assert r_mst.status_code == 200 and "llm" in r_mst.json()
+                r_mmod = await client.get("/v1/mobile/models", headers=mob_headers)
+                assert r_mmod.status_code == 200
+                orig_mmod = r_mmod.json()["active_model"]
+                r_mmod_set = await client.post("/v1/mobile/models", headers=mob_headers, json={"active_model": "gemini-2.5-flash", "auto_fallback": True})
+                assert r_mmod_set.status_code == 200 and r_mmod_set.json()["active_model"] == "gemini-2.5-flash"
+                await client.post("/v1/mobile/models", headers=mob_headers, json={"active_model": orig_mmod})
 
                 # 7. Token Revocation
                 assert (await client.delete("/v1/dashboard/mobile/tokens/android_test_01", headers=csrf_headers)).status_code == 200
