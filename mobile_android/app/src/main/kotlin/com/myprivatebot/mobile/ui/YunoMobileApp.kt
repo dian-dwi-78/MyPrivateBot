@@ -467,6 +467,7 @@ fun YunoMobileApp(
 
         syncMutex.lock()
         try {
+            val prevSlug = (state?.activePersonaSlug ?: prefs.getCachedWidgetState().activePersonaSlug).lowercase()
             val st = YunoApiClient.fetchState(u, t)
             state = st
             prefs.saveCachedWidgetState(st.toCachedWidgetState())
@@ -497,8 +498,14 @@ fun YunoMobileApp(
                     }
                     hasHiddenChatHistory = clearBefore > 0L
                     val visible = remoteHist.filter { it.id <= 0L || it.id > clearBefore }
-                    chatMessages = visible
-                    prefs.saveChatHistory(visible)
+                    val ephemeralTail = if (prevSlug == st.activePersonaSlug.lowercase()) {
+                        chatMessages.filter { it.id < 0L }
+                    } else {
+                        emptyList()
+                    }
+                    val merged = visible + ephemeralTail
+                    chatMessages = merged
+                    prefs.saveChatHistory(merged)
                 }
 
                 aprDef.await()?.let { approvals = it }
@@ -584,14 +591,36 @@ fun YunoMobileApp(
                     audioB64 = audB64,
                     audioMime = "audio/mp4",
                 )
-                val updated = chatMessages + LocalChatMsg("model", res.reply)
+                val cmdWord = clean.trim().let { raw ->
+                    Regex("^(?:[^a-zA-Z0-9\\s]+|[a-zA-Z0-9_]+!)\\s*([a-zA-Z0-9_]+)").find(raw)
+                        ?.groupValues?.getOrNull(1)?.lowercase()
+                }
+                val isEphemeralReply = res.mode in setOf("FINANCE_REDACTED", "SLEEP", "ERROR") ||
+                    cmdWord in setOf("claim", "pair", "reset", "money", "keuangan", "income", "expense", "transfer")
+                val updated = if (isEphemeralReply) {
+                    val negBase = -System.currentTimeMillis()
+                    val baseWithNegUser = if (chatMessages.lastOrNull()?.role == "user" && chatMessages.lastOrNull()?.id == 0L) {
+                        chatMessages.dropLast(1) + chatMessages.last().copy(id = negBase)
+                    } else {
+                        chatMessages
+                    }
+                    baseWithNegUser + LocalChatMsg("model", res.reply, id = negBase - 1L)
+                } else {
+                    chatMessages + LocalChatMsg("model", res.reply)
+                }
                 chatMessages = updated
                 prefs.saveChatHistory(updated)
                 speakIfEnabled(res.ttsText.ifBlank { res.reply }, hadVoice = hasAudio)
                 statusBanner = ""
                 syncAll()
             } catch (e: Exception) {
-                val errMsgs = chatMessages + LocalChatMsg("model", "[Error] ${e.message}")
+                val negBase = -System.currentTimeMillis()
+                val baseWithNegUser = if (chatMessages.lastOrNull()?.role == "user" && chatMessages.lastOrNull()?.id == 0L) {
+                    chatMessages.dropLast(1) + chatMessages.last().copy(id = negBase)
+                } else {
+                    chatMessages
+                }
+                val errMsgs = baseWithNegUser + LocalChatMsg("model", "[Error] ${e.message}", id = negBase - 1L)
                 chatMessages = errMsgs
                 prefs.saveChatHistory(errMsgs)
             } finally {

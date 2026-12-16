@@ -844,7 +844,7 @@ async def execute_command(
     if command in ("money", "keuangan", "income", "expense", "transfer"):
         from core.config import FEATURE_FINANCE
         if not FEATURE_FINANCE:
-            return ChatResponse(text="Fitur keuangan sedang dinonaktifkan (`FEATURE_FINANCE=0`).", mode="COMMAND")
+            return ChatResponse(text="Fitur keuangan sedang dinonaktifkan (`FEATURE_FINANCE=0`).", mode="FINANCE_REDACTED")
         import core.finance_engine as fin
         reply_fin = await fin.handle_finance_command(
             command=command if command != "keuangan" else "money",
@@ -852,7 +852,7 @@ async def execute_command(
             message_id=req.message_id,
             is_dm=req.is_dm,
         )
-        return ChatResponse(text=reply_fin, mode="COMMAND")
+        return ChatResponse(text=reply_fin, mode="FINANCE_REDACTED")
 
     return ChatResponse(
         text=f"Perintah tidak dikenal: `{command}`. Ketik `{PREFIX}help` untuk daftar.",
@@ -1052,7 +1052,38 @@ async def chat_endpoint(req: ChatRequest):
     parsed_cmd = parse_command(req.text, is_reply_or_forwarded=req.is_reply_or_forwarded)
     if parsed_cmd:
         cmd, args = parsed_cmd
-        return await execute_command(cmd, args, req, principal)
+        cmd_res = await execute_command(cmd, args, req, principal)
+        ephemeral_cmds = {"claim", "pair", "reset", "money", "keuangan", "income", "expense", "transfer"}
+        if (
+            trust == "owner"
+            and cmd not in ephemeral_cmds
+            and getattr(cmd_res, "mode", "") != "FINANCE_REDACTED"
+            and getattr(cmd_res, "should_reply", True)
+            and getattr(cmd_res, "text", "")
+        ):
+            active_persona = await db.get_active_persona()
+            p_slug = (active_persona or {}).get("slug") or "assistant"
+            await db.save_message(
+                principal_id=principal_id,
+                role="user",
+                content=sanitize(req.text, 4000),
+                platform=req.platform,
+                channel_id=req.channel_id,
+                global_owner_id=GLOBAL_OWNER_ID,
+                source_trust="owner",
+                persona_slug=p_slug,
+            )
+            await db.save_message(
+                principal_id=principal_id,
+                role="model",
+                content=cmd_res.text,
+                platform=req.platform,
+                channel_id=req.channel_id,
+                global_owner_id=GLOBAL_OWNER_ID,
+                source_trust="owner",
+                persona_slug=p_slug,
+            )
+        return cmd_res
 
     # 2. Stranger Handling (Hostile / Busy Guard, Zero Tool & Zero Owner Memory Access - SI-3, SI-4)
     if trust != "owner":

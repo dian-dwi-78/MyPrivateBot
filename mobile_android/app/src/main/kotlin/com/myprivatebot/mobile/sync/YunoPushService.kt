@@ -79,13 +79,16 @@ class YunoPushService : Service() {
         val fgStarted = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(FG_NOTIF_ID, notif)
             }
             true
-        }.getOrDefault(false)
+        }.getOrElse {
+            runCatching {
+                startForeground(FG_NOTIF_ID, notif)
+                true
+            }.getOrDefault(false)
+        }
 
         if (!fgStarted) {
             stopSelf()

@@ -2563,7 +2563,10 @@
       try {
         const res = await api("/chat", "POST", { text });
         if (res.text) appendChatBubble("model", res.text);
-        loadWebChatHistory();
+        const isEphemeralCmd = /^([^a-z0-9\s]+|[a-z0-9_]+!)\s*(claim|pair|reset|money|keuangan|income|expense|transfer)\b/i.test(text);
+        if (res.mode !== "FINANCE_REDACTED" && res.mode !== "SLEEP" && res.mode !== "ERROR" && !isEphemeralCmd) {
+          loadWebChatHistory();
+        }
       } catch (e) {
         appendChatBubble("model", "[Error: " + e.message + "]");
       }

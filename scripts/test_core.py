@@ -607,8 +607,50 @@ async def run_core_tests():
                 assert any((row.get("meta") or {}).get("popup") is True and "pop-up" in (row.get("content") or "").lower() for row in dtp_out)
                 print("[PASS] 16. Editable Agenda Templates, Web Schedule Edit, Grounded Briefing & Desktop Test Popup Verified")
 
+                # 17. Deterministic Command Persistence & Sensitive Command Exclusion (SI-12)
+                from core.api.routes import PREFIX as _cmd_prefix
+                r_cmd_help = await client.post(
+                    "/v1/dashboard/chat",
+                    headers=csrf_headers,
+                    json={"text": f"{_cmd_prefix}help"},
+                )
+                assert r_cmd_help.status_code == 200 and r_cmd_help.json().get("mode") == "COMMAND"
+                r_cmd_status = await client.post(
+                    "/v1/dashboard/chat",
+                    headers=csrf_headers,
+                    json={"text": f"{_cmd_prefix}status"},
+                )
+                assert r_cmd_status.status_code == 200 and r_cmd_status.json().get("mode") == "COMMAND"
+
+                r_hist_cmd = await client.get("/v1/dashboard/chat/history?limit=20", headers=csrf_headers)
+                assert r_hist_cmd.status_code == 200
+                hist_contents = [m.get("content", "") for m in r_hist_cmd.json().get("messages", [])]
+                assert f"{_cmd_prefix}help" in hist_contents
+                assert f"{_cmd_prefix}status" in hist_contents
+                assert any("Daftar Perintah" in c for c in hist_contents)
+
+                r_cmd_fin = await client.post(
+                    "/v1/dashboard/chat",
+                    headers=csrf_headers,
+                    json={"text": f"{_cmd_prefix}income 887766 cmd_leak_guard cash"},
+                )
+                assert r_cmd_fin.status_code == 200 and r_cmd_fin.json().get("mode") == "FINANCE_REDACTED"
+                r_cmd_pair = await client.post(
+                    "/v1/dashboard/chat",
+                    headers=csrf_headers,
+                    json={"text": f"{_cmd_prefix}pair"},
+                )
+                assert r_cmd_pair.status_code == 200 and r_cmd_pair.json().get("mode") == "COMMAND"
+
+                import sqlite3
+                with sqlite3.connect(db.DB_PATH) as conn_chk:
+                    all_msgs = "\n".join(r[0] for r in conn_chk.execute("SELECT content FROM messages").fetchall() if r[0])
+                assert "887766" not in all_msgs and "cmd_leak_guard" not in all_msgs
+                assert "Kode Pairing Satu-Kali" not in all_msgs
+                print("[PASS] 17. Deterministic Command Persistence & Sensitive Command Exclusion Verified")
+
             print("=====================================================================")
-            print("   ALL 16 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
+            print("   ALL 17 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path
