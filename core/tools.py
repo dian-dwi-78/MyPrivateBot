@@ -3,7 +3,7 @@ import hashlib
 import datetime
 from enum import Enum
 from typing import Dict, Any, Callable, Awaitable, Type, List, Optional
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from typing import Any, Dict, List, Optional, Tuple
 
 import core.database as db
@@ -571,7 +571,7 @@ registry.register(ToolSpec(
 # ==========================================
 # PHASE 7a: SCHEDULE & AGENDA TOOLS (FR-S16)
 # ==========================================
-from core.schedule_engine import ScheduleRule, compute_next_occurrences, format_rule_summary_id
+from core.schedule_engine import ScheduleRule, coerce_schedule_rule_dict, compute_next_occurrences, format_rule_summary_id
 
 # 17. schedule_list (R0)
 async def _handle_schedule_list(args: EmptyArgs, ctx: Dict[str, Any]) -> str:
@@ -614,13 +614,29 @@ registry.register(ToolSpec(
 # 19. schedule_create (R2 - Used by both Agent & Deterministic Confirmation Card FR-S6)
 class ScheduleCreateArgs(BaseModel):
     model_config = {"extra": "forbid"}
-    rule_json: str = Field(..., min_length=2, max_length=2000, description="JSON string dari objek ScheduleRule tervalidasi")
+    rule_json: str = Field(
+        ...,
+        min_length=2,
+        max_length=2000,
+        description=(
+            "JSON string ScheduleRule. Field valid: title (str wajib), kind ('reminder'|'agenda'|'nag'), "
+            "freq ('once'|'daily'|'weekly'|'monthly'|'yearly'), interval (int>=1), start_time ('HH:MM'), "
+            "end_time ('HH:MM' opsional), by_weekday (list int 0=Senin..6=Minggu), by_monthday (list int 1..31|-1), "
+            "anchor_date ('YYYY-MM-DD' opsional), until ('YYYY-MM-DD' opsional), tz (str IANA), "
+            "nag_interval_min (int), nag_max (int)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_and_canonicalize_rule_json(self) -> "ScheduleCreateArgs":
+        rule = coerce_schedule_rule_dict(self.rule_json)
+        self.rule_json = rule.model_dump_json()
+        return self
 
 async def _handle_schedule_create(args: ScheduleCreateArgs, ctx: Dict[str, Any]) -> str:
-    import json, datetime
+    import datetime
     from core.scheduler import utc_to_str
-    data = json.loads(args.rule_json)
-    rule = ScheduleRule.model_validate(data)
+    rule = coerce_schedule_rule_dict(args.rule_json)
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     next_dts = compute_next_occurrences(rule, now_utc, limit=1)
     if not next_dts:
@@ -636,8 +652,7 @@ async def _handle_schedule_create(args: ScheduleCreateArgs, ctx: Dict[str, Any])
 
 def _summary_schedule_create(a: ScheduleCreateArgs) -> str:
     try:
-        import json
-        rule = ScheduleRule.model_validate(json.loads(a.rule_json))
+        rule = coerce_schedule_rule_dict(a.rule_json)
         return format_rule_summary_id(rule)
     except Exception:
         return "Simpan jadwal baru"

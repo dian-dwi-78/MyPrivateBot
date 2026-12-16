@@ -649,8 +649,53 @@ async def run_core_tests():
                 assert "Kode Pairing Satu-Kali" not in all_msgs
                 print("[PASS] 17. Deterministic Command Persistence & Sensitive Command Exclusion Verified")
 
+                # 18. schedule_create LLM Cron / Alias Coercion & Strict Pre-Validation
+                from core.tools import registry as _tool_reg
+                llm_rule_payload = json.dumps({
+                    "title": "Mengisi absen di Monev MagangHub",
+                    "cron_expr": "50 4 * * 1-5",
+                    "target": "reminder",
+                    "mode": "nag",
+                    "payload": "Mengisi absen di Monev MagangHub",
+                })
+                _, c_sched, p_hash_sched, s_sched = _tool_reg.validate_and_canonicalize(
+                    "schedule_create", {"rule_json": llm_rule_payload}
+                )
+                canon_obj = json.loads(c_sched["rule_json"])
+                assert canon_obj["kind"] == "nag"
+                assert canon_obj["freq"] == "weekly"
+                assert canon_obj["by_weekday"] == [0, 1, 2, 3, 4]
+                assert canon_obj["start_time"] == "04:50"
+                assert "Senin" in s_sched and "04:50" in s_sched
+
+                bad_rejected = False
+                try:
+                    _tool_reg.validate_and_canonicalize("schedule_create", {"rule_json": '{"unknown_bad": 1}'})
+                except Exception:
+                    bad_rejected = True
+                assert bad_rejected
+
+                tid_s = await db.create_agent_task("Buat jadwal cron LLM", "web", "owner_dashboard")
+                _, apr_sched = await db.create_tool_call_and_approval(
+                    task_id=tid_s,
+                    tool_name="schedule_create",
+                    risk_level="R2",
+                    args_dict=c_sched,
+                    payload_hash=p_hash_sched,
+                    code_summary=s_sched,
+                    requested_via="web",
+                    requires_approval=True,
+                )
+                r_apr_sched = await client.post(
+                    f"/v1/dashboard/approvals/{apr_sched}/decision",
+                    headers=csrf_headers,
+                    json={"decision": "approve", "payload_hash": p_hash_sched},
+                )
+                assert r_apr_sched.status_code == 200
+                print("[PASS] 18. schedule_create Cron/Alias Coercion & Pre-Validation Verified")
+
             print("=====================================================================")
-            print("   ALL 17 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
+            print("   ALL 18 MYPRIVATEBOT CORE VERIFICATION CHECKS PASSED!              ")
             print("=====================================================================")
         finally:
             db.DB_PATH = old_db_path

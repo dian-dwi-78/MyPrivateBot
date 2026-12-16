@@ -90,6 +90,136 @@ class ScheduleRule(BaseModel):
         return self
 
 
+_CRON_DOW_NAMES = {
+    "sun": 0, "min": 0, "minggu": 0, "ahad": 0,
+    "mon": 1, "sen": 1, "senin": 1,
+    "tue": 2, "sel": 2, "selasa": 2,
+    "wed": 3, "rab": 3, "rabu": 3,
+    "thu": 4, "kam": 4, "kamis": 4,
+    "fri": 5, "jum": 5, "jumat": 5,
+    "sat": 6, "sab": 6, "sabtu": 6,
+}
+
+
+def _pad_hhmm(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$", str(raw))
+    if not m:
+        return str(raw)
+    return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+
+
+def _parse_cron_to_rule_fields(expr: str) -> Dict[str, Any]:
+    """Converts a standard 5-field POSIX cron string (e.g. '50 4 * * 1-5') to ScheduleRule fields."""
+    parts = str(expr or "").strip().split()
+    if len(parts) != 5:
+        raise ValueError("Format cron_expr harus 5 kolom (menit jam tanggal bulan hari).")
+    min_f, hour_f, dom_f, mon_f, dow_f = parts
+    if not (min_f.isdigit() and hour_f.isdigit()):
+        raise ValueError(
+            "cron_expr dengan wildcard/interval di menit/jam tidak didukung langsung; "
+            "gunakan field ScheduleRule eksplisit: start_time ('HH:MM'), freq ('daily'|'weekly'|'monthly'|'once'), by_weekday ([0..6])."
+        )
+    mm, hh = int(min_f), int(hour_f)
+    if mm < 0 or mm > 59 or hh < 0 or hh > 23:
+        raise ValueError(f"Jam/menit cron tidak valid: {hour_f}:{min_f}")
+
+    out: Dict[str, Any] = {"start_time": f"{hh:02d}:{mm:02d}"}
+    if dow_f != "*":
+        weekdays: List[int] = []
+        for tok in dow_f.split(","):
+            t = tok.strip().lower()
+            if "-" in t:
+                a_s, b_s = [p.strip() for p in t.split("-", 1)]
+                a = _CRON_DOW_NAMES.get(a_s, int(a_s) if a_s.isdigit() else -1)
+                b = _CRON_DOW_NAMES.get(b_s, int(b_s) if b_s.isdigit() else -1)
+                if a < 0 or a > 7 or b < 0 or b > 7 or a > b:
+                    raise ValueError(f"Rentang hari cron tidak valid: {tok}")
+                for d in range(a, b + 1):
+                    weekdays.append((d - 1) % 7)
+            else:
+                d = _CRON_DOW_NAMES.get(t, int(t) if t.isdigit() else -1)
+                if d < 0 or d > 7:
+                    raise ValueError(f"Hari cron tidak valid: {tok}")
+                weekdays.append((d - 1) % 7)
+        out["freq"] = "weekly"
+        out["by_weekday"] = sorted(set(weekdays))
+    elif dom_f != "*":
+        mdays = [int(x.strip()) for x in dom_f.split(",") if x.strip().lstrip("-").isdigit()]
+        if not mdays:
+            raise ValueError(f"Tanggal bulanan cron tidak valid: {dom_f}")
+        out["freq"] = "monthly"
+        out["by_monthday"] = mdays
+    elif mon_f == "*":
+        out["freq"] = "daily"
+    else:
+        raise ValueError("Cron per-bulan tertentu belum didukung; gunakan ScheduleRule ('monthly'/'yearly' + anchor_date).")
+    return out
+
+
+def coerce_schedule_rule_dict(raw: Any) -> ScheduleRule:
+    """Validates and normalizes raw dict/JSON from tool calls (including LLM aliases & 5-field cron) into a ScheduleRule."""
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(data, dict):
+        raise ValueError("Objek aturan jadwal harus berupa JSON object / dict.")
+
+    d = dict(data)
+    if not d.get("title"):
+        for k in ("message", "payload", "name", "label", "summary"):
+            val = d.get(k)
+            if isinstance(val, str) and val.strip():
+                d["title"] = val.strip()
+                break
+
+    if not d.get("kind"):
+        for k in ("mode", "target"):
+            val = str(d.get(k) or "").strip().lower()
+            if val in ("reminder", "agenda", "nag"):
+                d["kind"] = val
+                break
+
+    if not d.get("tz") and isinstance(d.get("timezone"), str) and d["timezone"].strip():
+        d["tz"] = d["timezone"].strip()
+
+    if not d.get("start_time"):
+        for k in ("time", "at"):
+            if d.get(k) is not None:
+                d["start_time"] = _pad_hhmm(d[k])
+                break
+    else:
+        d["start_time"] = _pad_hhmm(d["start_time"])
+
+    if d.get("end_time") is not None:
+        d["end_time"] = _pad_hhmm(d["end_time"])
+
+    if not d.get("by_weekday") and (d.get("days") is not None or d.get("weekdays") is not None):
+        raw_days = d.get("days") if d.get("days") is not None else d.get("weekdays")
+        if isinstance(raw_days, list):
+            parsed_days: List[int] = []
+            for item in raw_days:
+                if isinstance(item, int) and 0 <= item <= 6:
+                    parsed_days.append(item)
+                elif isinstance(item, str) and item.strip().lower() in WEEKDAY_MAP:
+                    parsed_days.append(WEEKDAY_MAP[item.strip().lower()])
+            if parsed_days:
+                d["by_weekday"] = parsed_days
+
+    cron_raw = d.get("cron_expr") or d.get("cron")
+    if isinstance(cron_raw, str) and cron_raw.strip():
+        cron_fields = _parse_cron_to_rule_fields(cron_raw)
+        for ck, cv in cron_fields.items():
+            d.setdefault(ck, cv)
+
+    alias_wrapper_keys = {
+        "cron_expr", "cron", "target", "mode", "payload", "message",
+        "name", "label", "summary", "description", "enabled", "active",
+        "is_active", "timezone", "time", "at", "days", "weekdays",
+    }
+    cleaned = {k: v for k, v in d.items() if k not in alias_wrapper_keys}
+    return ScheduleRule.model_validate(cleaned)
+
+
 # ==========================================
 # 2. MESIN REKURENSI & PERHITUNGAN KEMUNCULAN (FR-S7, FR-S8)
 # ==========================================
