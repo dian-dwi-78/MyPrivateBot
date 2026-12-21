@@ -391,8 +391,11 @@ class DesktopLogGUI:
         elif kind == "system_health":
             sub = "Peringatan Kesehatan Sistem"
         else:
-            sub = "Check-in Proaktif AI"
-        tk.Label(inner, text=sub, bg="#0F172A", fg="#22D3EE", font=("Segoe UI" if sys.platform == "win32" else "Sans", 9)).pack(anchor="w", pady=(2, 8))
+            sub = ""
+        if sub:
+            tk.Label(inner, text=sub, bg="#0F172A", fg="#22D3EE", font=("Segoe UI" if sys.platform == "win32" else "Sans", 9)).pack(anchor="w", pady=(2, 8))
+        else:
+            tk.Frame(inner, bg="#0F172A", height=8).pack(fill=tk.X)
 
         txt = tk.Text(inner, bg="#1E293B", fg="#E2E8F0", relief=tk.FLAT, wrap=tk.WORD, height=6, padx=10, pady=8)
         txt.insert("1.0", body)

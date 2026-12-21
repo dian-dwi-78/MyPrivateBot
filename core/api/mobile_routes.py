@@ -1057,6 +1057,7 @@ class MobileProactiveRuleCreateRequest(BaseModel):
     context_prompt: str
     include_briefing_card: bool = False
     enabled: bool = True
+    popup_title: str = ""
 
 
 class MobileProactiveRuleToggleRequest(BaseModel):
@@ -1128,6 +1129,7 @@ class MobileProactiveRuleUpdateRequest(BaseModel):
     context_prompt: Optional[str] = None
     include_briefing_card: Optional[bool] = None
     enabled: Optional[bool] = None
+    popup_title: Optional[str] = None
 
 
 class MobileLLMModelConfigRequest(BaseModel):
@@ -1151,6 +1153,7 @@ async def mobile_create_proactive_rule(
             idle_hours=req.idle_hours,
             include_briefing_card=req.include_briefing_card,
             enabled=req.enabled,
+            popup_title=req.popup_title,
         )
         from core.mobile_push import publish_mobile_event
         publish_mobile_event({"type": "state_changed", "source": "proactive_created", "rule_id": rule.get("rule_id")})

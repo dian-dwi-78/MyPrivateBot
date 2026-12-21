@@ -220,21 +220,30 @@ async def run_mobile_and_proactive_tests():
                     assert r_cre.status_code == 200
                     cid = r_cre.json()["rule"]["rule_id"]
 
+                    active_p = await db.get_active_persona()
+                    expected_bot_name = (active_p.get("display_name") or "").strip() or "Assistant"
                     q = subscribe_mobile_events()
                     r_tst = await client.post(f"/v1/mobile/proactive-rules/{cid}/test", headers=mob_headers)
-                    assert r_tst.status_code == 200 and r_tst.json()["outbox_id"] > 0
+                    assert r_tst.status_code == 200 and r_tst.json()["outbox_id"] > 0 and r_tst.json()["title"] == expected_bot_name
                     ev = q.get_nowait()
                     assert ev["type"] == "proactive_popup" and ev["popup"] is True
                     unsubscribe_mobile_events(q)
 
-                    # Mobile outbox poll receives popup
+                    # Mobile outbox poll receives popup with active bot name by default
                     r_mout = await client.post("/v1/mobile/outbox/poll", headers=mob_headers)
-                    assert r_mout.status_code == 200 and any(it.get("popup") is True and it.get("title") == "Check-in Sore" for it in r_mout.json()["items"])
+                    assert r_mout.status_code == 200 and any(it.get("popup") is True and it.get("title") == expected_bot_name for it in r_mout.json()["items"])
 
-                    # Desktop outbox poll (via signed service auth for desktop_app.py) receives popup
+                    # Desktop outbox poll receives popup with active bot name by default
                     dp_url = "/v1/outbox/desktop-poll?limit=10"
                     r_dout = await client.post(dp_url, content=b"{}", headers=sign_hmac(b"{}"))
-                    assert r_dout.status_code == 200 and any(it.get("popup") is True and it.get("title") == "Check-in Sore" for it in r_dout.json()["notifications"])
+                    assert r_dout.status_code == 200 and any(it.get("popup") is True and it.get("title") == expected_bot_name for it in r_dout.json()["notifications"])
+
+                    # Custom popup_title overrides bot name; clearing reverts to bot name
+                    r_up = await client.patch(f"/v1/mobile/proactive-rules/{cid}", headers=mob_headers, json={"popup_title": "Judul Kustom"})
+                    assert r_up.status_code == 200 and r_up.json()["rule"]["popup_title"] == "Judul Kustom"
+                    assert (await client.post(f"/v1/mobile/proactive-rules/{cid}/test", headers=mob_headers)).json()["title"] == "Judul Kustom"
+                    assert (await client.patch(f"/v1/mobile/proactive-rules/{cid}", headers=mob_headers, json={"popup_title": ""})).json()["rule"]["popup_title"] == ""
+                    assert (await client.post(f"/v1/mobile/proactive-rules/{cid}/test", headers=mob_headers)).json()["title"] == expected_bot_name
 
                     assert (await client.delete(f"/v1/mobile/proactive-rules/{cid}", headers=mob_headers)).status_code == 200
                 finally:

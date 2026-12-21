@@ -1411,6 +1411,10 @@
                 </select>
               </div>
             </div>
+            <div style="margin-top: 10px;">
+              <label>Judul Pop-up (opsional — kosong = nama bot aktif)</label>
+              <input id="proactive-popup-title" type="text" placeholder="Kosongkan untuk memakai nama bot aktif" />
+            </div>
 
             <div id="proactive-schedule-fields" style="margin-top: 10px;">
               <div class="row" style="gap: 14px; align-items: flex-end; flex-wrap: wrap;">
@@ -4139,6 +4143,8 @@
           btnEdit.onclick = () => {
             window._editingProactiveRuleId = r.rule_id;
             document.getElementById("proactive-name").value = r.name || "";
+            const pTitleEl = document.getElementById("proactive-popup-title");
+            if (pTitleEl) pTitleEl.value = r.popup_title || "";
             const pType = r.trigger_type || "schedule";
             const pTypeEl = document.getElementById("proactive-type");
             pTypeEl.value = pType;
@@ -4506,6 +4512,8 @@
         window._editingProactiveRuleId = null;
         document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
         document.getElementById("proactive-name").value = "";
+        const pTitleEl = document.getElementById("proactive-popup-title");
+        if (pTitleEl) pTitleEl.value = "";
         document.getElementById("proactive-context").value = "";
         document.getElementById("proactive-briefing").checked = false;
         document.querySelectorAll("#proactive-weekdays input").forEach(cb => { cb.checked = false; });
@@ -4517,6 +4525,8 @@
       _btnPCancel.onclick = () => {
         window._editingProactiveRuleId = null;
         document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
+        const pTitleEl = document.getElementById("proactive-popup-title");
+        if (pTitleEl) pTitleEl.value = "";
         document.getElementById("proactive-create-box").classList.add("hidden");
         document.getElementById("proactive-form-err").textContent = "";
       };
@@ -4548,6 +4558,7 @@
         const errEl = document.getElementById("proactive-form-err");
         errEl.textContent = "";
         const name = document.getElementById("proactive-name").value.trim();
+        const popupTitle = (document.getElementById("proactive-popup-title")?.value || "").trim();
         const triggerType = document.getElementById("proactive-type").value;
         const timeHhmm = document.getElementById("proactive-time").value.trim();
         const idleHours = parseFloat(document.getElementById("proactive-idle-hours").value || "6");
@@ -4564,6 +4575,7 @@
         try {
           const payload = {
             name,
+            popup_title: popupTitle,
             trigger_type: triggerType,
             time_hhmm: triggerType === "schedule" ? timeHhmm : null,
             weekdays: triggerType === "schedule" ? weekdays : [],
@@ -4579,6 +4591,8 @@
           window._editingProactiveRuleId = null;
           document.getElementById("btn-proactive-save").textContent = "Simpan Aturan AI";
           document.getElementById("proactive-name").value = "";
+          const pTitleEl = document.getElementById("proactive-popup-title");
+          if (pTitleEl) pTitleEl.value = "";
           document.getElementById("proactive-context").value = "";
           document.getElementById("proactive-briefing").checked = false;
           document.querySelectorAll("#proactive-weekdays input").forEach(cb => { cb.checked = false; });

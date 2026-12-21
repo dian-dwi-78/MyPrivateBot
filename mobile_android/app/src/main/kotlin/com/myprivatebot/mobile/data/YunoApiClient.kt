@@ -92,6 +92,7 @@ data class ProactiveRuleItem(
     val ruleId: Int,
     val slug: String,
     val name: String,
+    val popupTitle: String = "",
     val triggerType: String,
     val timeHhmm: String?,
     val weekdays: List<Int>,
@@ -792,6 +793,7 @@ object YunoApiClient {
             ruleId = o.optInt("rule_id", 0),
             slug = o.optString("slug", ""),
             name = o.optString("name", ""),
+            popupTitle = o.optString("popup_title", ""),
             triggerType = o.optString("trigger_type", "schedule"),
             timeHhmm = if (o.isNull("time_hhmm")) null else o.optString("time_hhmm", ""),
             weekdays = wds,
@@ -822,11 +824,13 @@ object YunoApiClient {
         idleHours: Double?,
         contextPrompt: String,
         includeBriefingCard: Boolean,
+        popupTitle: String = "",
     ): ProactiveRuleItem {
         val wArr = JSONArray()
         weekdays.forEach { wArr.put(it) }
         val payload = JSONObject()
             .put("name", name.trim())
+            .put("popup_title", popupTitle.trim())
             .put("trigger_type", triggerType)
             .put("weekdays", wArr)
             .put("context_prompt", contextPrompt.trim())
@@ -849,11 +853,13 @@ object YunoApiClient {
         idleHours: Double?,
         contextPrompt: String,
         includeBriefingCard: Boolean,
+        popupTitle: String = "",
     ): ProactiveRuleItem {
         val wArr = JSONArray()
         weekdays.forEach { wArr.put(it) }
         val payload = JSONObject()
             .put("name", name.trim())
+            .put("popup_title", popupTitle.trim())
             .put("trigger_type", triggerType)
             .put("weekdays", wArr)
             .put("context_prompt", contextPrompt.trim())

@@ -1313,6 +1313,7 @@ class ProactiveRuleCreateWebRequest(BaseModel):
     context_prompt: str
     include_briefing_card: bool = False
     enabled: bool = True
+    popup_title: str = ""
 
 
 class ProactiveRuleToggleWebRequest(BaseModel):
@@ -1378,6 +1379,7 @@ class ProactiveRuleUpdateWebRequest(BaseModel):
     context_prompt: Optional[str] = None
     include_briefing_card: Optional[bool] = None
     enabled: Optional[bool] = None
+    popup_title: Optional[str] = None
 
 
 @dashboard_router.post("/proactive-rules", dependencies=[Depends(verify_dashboard_session)])
@@ -1392,6 +1394,7 @@ async def api_create_proactive_rule(req: ProactiveRuleCreateWebRequest):
             idle_hours=req.idle_hours,
             include_briefing_card=req.include_briefing_card,
             enabled=req.enabled,
+            popup_title=req.popup_title,
         )
         try:
             from core.mobile_push import publish_mobile_event

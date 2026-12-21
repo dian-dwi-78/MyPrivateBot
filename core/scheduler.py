@@ -562,6 +562,8 @@ async def execute_proactive_rule_dict(
 
     full_msg = f"{reply_text}\n\n{card}" if card else reply_text
     push_body = full_msg if card else reply_text
+    bot_display_name = str(active_persona.get("display_name") or "").strip() or BOT_NAME
+    effective_title = str(rule.get("popup_title") or "").strip() or bot_display_name
 
     platform, target_id = await get_owner_active_target()
     owner_principal = await db.resolve_principal(platform, target_id)
@@ -582,7 +584,7 @@ async def execute_proactive_rule_dict(
         meta={
             "popup": True,
             "kind": "proactive_ai",
-            "title": rule.get("name") or f"{BOT_NAME} Check-in",
+            "title": effective_title,
             "rule_id": rule.get("rule_id"),
         },
         publish_sse=False,
@@ -591,7 +593,7 @@ async def execute_proactive_rule_dict(
         from core.mobile_push import emit_mobile_push
         await emit_mobile_push(
             event_type="proactive_popup",
-            title=str(rule.get("name") or f"{BOT_NAME} Check-in"),
+            title=effective_title,
             body=push_body,
             extra={
                 "outbox_id": outbox_id,
@@ -610,7 +612,7 @@ async def execute_proactive_rule_dict(
         "status": "sent",
         "rule_id": rule.get("rule_id"),
         "outbox_id": outbox_id,
-        "title": rule.get("name"),
+        "title": effective_title,
         "message": full_msg,
     }
 

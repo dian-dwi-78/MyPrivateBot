@@ -1148,7 +1148,7 @@ fun YunoMobileApp(
                             }.onFailure { statusBanner = it.message ?: "Gagal" }
                         }
                     },
-                    onCreateProactiveRule = { name, triggerType, timeHhmm, weekdays, idleHours, contextPrompt, includeBriefing ->
+                    onCreateProactiveRule = { name, popupTitle, triggerType, timeHhmm, weekdays, idleHours, contextPrompt, includeBriefing ->
                         scope.launch {
                             runCatching {
                                 YunoApiClient.createProactiveRule(
@@ -1161,13 +1161,14 @@ fun YunoMobileApp(
                                     idleHours,
                                     contextPrompt,
                                     includeBriefing,
+                                    popupTitle,
                                 )
                                 statusBanner = "Check-in Proaktif AI '$name' tersimpan."
                                 syncAll()
                             }.onFailure { statusBanner = it.message ?: "Gagal buat check-in AI" }
                         }
                     },
-                    onUpdateProactiveRule = { ruleId, name, triggerType, timeHhmm, weekdays, idleHours, contextPrompt, includeBriefing ->
+                    onUpdateProactiveRule = { ruleId, name, popupTitle, triggerType, timeHhmm, weekdays, idleHours, contextPrompt, includeBriefing ->
                         scope.launch {
                             runCatching {
                                 YunoApiClient.updateProactiveRule(
@@ -1181,6 +1182,7 @@ fun YunoMobileApp(
                                     idleHours,
                                     contextPrompt,
                                     includeBriefing,
+                                    popupTitle,
                                 )
                                 statusBanner = "Check-in Proaktif AI '$name' diperbarui."
                                 syncAll()
@@ -2230,8 +2232,8 @@ private fun FinanceAndAgendaTab(
     onRecordTxn: (String, String, Int, Int?, Int?, String) -> Unit,
     onDoneAgenda: (Int) -> Unit,
     onSnoozeAgenda: (Int) -> Unit,
-    onCreateProactiveRule: (String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
-    onUpdateProactiveRule: (Int, String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
+    onCreateProactiveRule: (String, String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
+    onUpdateProactiveRule: (Int, String, String, String, String?, List<Int>, Double?, String, Boolean) -> Unit,
     onToggleProactiveRule: (Int, Boolean) -> Unit,
     onTestProactiveRule: (Int) -> Unit,
     onDeleteProactiveRule: (Int) -> Unit,
@@ -2265,6 +2267,7 @@ private fun FinanceAndAgendaTab(
     var showProactiveDialog by remember { mutableStateOf(false) }
     var editingProRuleId by remember { mutableStateOf<Int?>(null) }
     var proName by remember { mutableStateOf("") }
+    var proPopupTitle by remember { mutableStateOf("") }
     var proTriggerType by remember { mutableStateOf("schedule") } // schedule | idle
     var proTime by remember { mutableStateOf("21:00") }
     var proDays by remember { mutableStateOf(emptySet<Int>()) } // empty = every day
@@ -2424,6 +2427,7 @@ private fun FinanceAndAgendaTab(
                     onClick = {
                         editingProRuleId = null
                         proName = ""
+                        proPopupTitle = ""
                         proTriggerType = "schedule"
                         proTime = "21:00"
                         proDays = emptySet()
@@ -2547,6 +2551,7 @@ private fun FinanceAndAgendaTab(
                                         onClick = {
                                             editingProRuleId = rule.ruleId
                                             proName = rule.name
+                                            proPopupTitle = rule.popupTitle
                                             proTriggerType = rule.triggerType
                                             proTime = rule.timeHhmm ?: "07:00"
                                             proDays = rule.weekdays.toSet()
@@ -3005,6 +3010,12 @@ private fun FinanceAndAgendaTab(
                         label = { Text("Nama aturan (mis. Cek Sore)") },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = proPopupTitle,
+                        onValueChange = { proPopupTitle = it },
+                        label = { Text("Judul Pop-up (kosong = nama bot)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = proTriggerType == "schedule",
@@ -3090,6 +3101,7 @@ private fun FinanceAndAgendaTab(
                             onUpdateProactiveRule(
                                 targetRuleId,
                                 proName.trim(),
+                                proPopupTitle.trim(),
                                 proTriggerType,
                                 trigTime,
                                 trigDays,
@@ -3100,6 +3112,7 @@ private fun FinanceAndAgendaTab(
                         } else {
                             onCreateProactiveRule(
                                 proName.trim(),
+                                proPopupTitle.trim(),
                                 proTriggerType,
                                 trigTime,
                                 trigDays,
@@ -3110,6 +3123,7 @@ private fun FinanceAndAgendaTab(
                         }
                         editingProRuleId = null
                         proName = ""
+                        proPopupTitle = ""
                         proContext = ""
                         proIncludeBriefing = false
                         showProactiveDialog = false

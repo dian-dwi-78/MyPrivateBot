@@ -333,9 +333,16 @@ async def init_db():
                 enabled                INTEGER NOT NULL DEFAULT 1,
                 is_builtin             INTEGER NOT NULL DEFAULT 0,
                 last_fired_at          TEXT,
-                created_at             TEXT NOT NULL
+                created_at             TEXT NOT NULL,
+                popup_title            TEXT NOT NULL DEFAULT ''
             )
         ''')
+        async with conn.execute("PRAGMA table_info(proactive_rules)") as p_cur:
+            pro_cols = {row[1] for row in await p_cur.fetchall()}
+        if "popup_title" not in pro_cols:
+            await conn.execute(
+                "ALTER TABLE proactive_rules ADD COLUMN popup_title TEXT NOT NULL DEFAULT ''"
+            )
         builtin_rules = [
             (
                 "builtin_morning_briefing",
@@ -3803,6 +3810,7 @@ def _deserialize_proactive_rule(row: Any) -> Dict[str, Any]:
     d["include_briefing_card"] = bool(d.get("include_briefing_card"))
     d["enabled"] = bool(d.get("enabled"))
     d["is_builtin"] = bool(d.get("is_builtin"))
+    d["popup_title"] = str(d.get("popup_title") or "").strip()
     return d
 
 
@@ -3889,10 +3897,12 @@ async def create_proactive_rule(
     idle_hours: Optional[float] = None,
     include_briefing_card: bool = False,
     enabled: bool = True,
+    popup_title: str = "",
 ) -> Dict[str, Any]:
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("Nama aturan check-in tidak boleh kosong.")
+    clean_popup_title = (popup_title or "").strip()[:80]
     validated = _validate_proactive_rule_fields(
         trigger_type, time_hhmm, weekdays, idle_hours, context_prompt
     )
@@ -3903,9 +3913,9 @@ async def create_proactive_rule(
             """
             INSERT INTO proactive_rules (
                 global_owner_id, slug, name, trigger_type, time_hhmm, weekdays_json,
-                idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at
+                idle_hours, context_prompt, include_briefing_card, enabled, is_builtin, created_at, popup_title
             )
-            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 GLOBAL_OWNER_ID,
@@ -3918,6 +3928,7 @@ async def create_proactive_rule(
                 1 if include_briefing_card else 0,
                 1 if enabled else 0,
                 now,
+                clean_popup_title,
             ),
         )
         await conn.commit()
@@ -3956,6 +3967,7 @@ async def update_proactive_rule(
     idle_hours: Optional[float] = None,
     include_briefing_card: Optional[bool] = None,
     enabled: Optional[bool] = None,
+    popup_title: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     existing = await get_proactive_rule(rule_id)
     if not existing:
@@ -3972,13 +3984,18 @@ async def update_proactive_rule(
     )
     new_brief = existing["include_briefing_card"] if include_briefing_card is None else bool(include_briefing_card)
     new_en = existing["enabled"] if enabled is None else bool(enabled)
+    new_popup_title = (
+        str(existing.get("popup_title") or "").strip()[:80]
+        if popup_title is None
+        else str(popup_title).strip()[:80]
+    )
     conn = await get_db()
     try:
         await conn.execute(
             """
             UPDATE proactive_rules
             SET name=?, trigger_type=?, time_hhmm=?, weekdays_json=?, idle_hours=?,
-                context_prompt=?, include_briefing_card=?, enabled=?
+                context_prompt=?, include_briefing_card=?, enabled=?, popup_title=?
             WHERE rule_id=? AND global_owner_id=?
             """,
             (
@@ -3990,6 +4007,7 @@ async def update_proactive_rule(
                 validated["context_prompt"],
                 1 if new_brief else 0,
                 1 if new_en else 0,
+                new_popup_title,
                 int(rule_id),
                 GLOBAL_OWNER_ID,
             ),
