@@ -1461,6 +1461,24 @@ async def api_delete_proactive_rule(rule_id: int):
         raise HTTPException(status_code=400, detail=str(ve))
 
 
+class DashboardMediaDownloadRequest(BaseModel):
+    media_id: str
+    option_id: str
+
+
+@dashboard_router.post("/media/download-job", dependencies=[Depends(verify_dashboard_session)])
+async def web_media_download_job(req: DashboardMediaDownloadRequest, request: Request):
+    from core.media_downloader import download_media, build_public_download_url
+    try:
+        res = await download_media(req.media_id, req.option_id, platform="web")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=422, detail=str(re_err))
+    res["download_url"] = build_public_download_url(res["download_path"], str(request.base_url))
+    return res
+
+
 # ==========================================
 # PRO FINANCE DASHBOARD API (/v1/finance/*)
 # ==========================================

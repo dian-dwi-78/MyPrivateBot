@@ -384,6 +384,80 @@
       }
     }
 
+    function appendPwaMediaCard(card) {
+      const box = document.getElementById("chat-scroll");
+      if (!box || !card) return;
+      const wrap = document.createElement("div");
+      wrap.className = "msg bot";
+      const roleEl = document.createElement("div");
+      roleEl.className = "msg-role";
+      roleEl.textContent = activePersonaName;
+      const title = document.createElement("div");
+      title.style.fontWeight = "700";
+      title.textContent = card.title || "Media";
+      const meta = document.createElement("div");
+      meta.style.fontSize = "0.75rem";
+      meta.style.opacity = "0.75";
+      meta.style.margin = "4px 0 8px";
+      meta.textContent = `${card.source || "web"} • ${card.duration_label || "-"}${card.uploader ? " • " + card.uploader : ""} • maks ${card.max_size_mb || 100} MB`;
+      const row = document.createElement("div");
+      row.style.display = "flex";
+      row.style.flexWrap = "wrap";
+      row.style.gap = "6px";
+      const st = document.createElement("div");
+      st.style.marginTop = "8px";
+      st.style.fontSize = "0.8rem";
+
+      const showDl = (dl) => {
+        st.replaceChildren();
+        const a = document.createElement("a");
+        a.href = dl.download_path || dl.download_url || "#";
+        a.download = dl.filename || "media";
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.style.display = "inline-block";
+        a.style.padding = "7px 12px";
+        a.style.borderRadius = "10px";
+        a.style.background = "var(--accent, #22d3ee)";
+        a.style.color = "#081018";
+        a.style.textDecoration = "none";
+        a.style.fontWeight = "700";
+        a.textContent = `Unduh ${dl.filename || "file"} (${dl.size_label || ""})`;
+        st.appendChild(a);
+      };
+      if (card.download_result) {
+        showDl(card.download_result);
+      } else {
+        const btns = [];
+        (card.options || []).forEach(opt => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.style.padding = "6px 10px";
+          b.style.borderRadius = "10px";
+          b.style.border = "1px solid rgba(255,255,255,0.22)";
+          b.style.background = "rgba(255,255,255,0.08)";
+          b.style.color = "inherit";
+          b.textContent = `${opt.label} (${opt.est_size_label || ""})`;
+          b.onclick = async () => {
+            btns.forEach(x => { x.disabled = true; });
+            st.textContent = `Mengunduh ${opt.label}...`;
+            try {
+              const dl = await api("/media/download-job", "POST", { media_id: card.media_id, option_id: opt.id });
+              showDl(dl);
+            } catch (err) {
+              st.textContent = "Gagal: " + err.message;
+              btns.forEach(x => { x.disabled = false; });
+            }
+          };
+          btns.push(b);
+          row.appendChild(b);
+        });
+      }
+      wrap.append(roleEl, title, meta, row, st);
+      box.appendChild(wrap);
+      box.scrollTop = box.scrollHeight;
+    }
+
     async function sendChat() {
       const input = document.getElementById("msg-input");
       const btn = document.getElementById("btn-send");
@@ -397,7 +471,8 @@
       try {
         const res = await api("/chat", "POST", { text });
         pending.remove();
-        appendFormattedMessage("assistant", res.text || "(Kosong)", res.approval_requests || []);
+        if (res.media_card) appendPwaMediaCard(res.media_card);
+        else appendFormattedMessage("assistant", res.text || "(Kosong)", res.approval_requests || []);
         if (res.mode === "COMMAND" && (text.toLowerCase().includes("persona") || text.toLowerCase().includes("model"))) {
           await loadChatContext();
         }

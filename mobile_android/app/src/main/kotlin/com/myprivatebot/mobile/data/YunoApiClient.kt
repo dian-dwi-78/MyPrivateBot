@@ -70,12 +70,40 @@ data class IngestResult(
     val batchSummary: String,
 )
 
+data class MediaOptionItem(
+    val id: String,
+    val label: String,
+    val kind: String,
+    val ext: String,
+    val estSizeLabel: String,
+)
+
+data class MediaDownloadResult(
+    val filename: String,
+    val label: String,
+    val sizeLabel: String,
+    val downloadPath: String,
+    val downloadUrl: String,
+)
+
+data class MediaCardData(
+    val mediaId: String,
+    val title: String,
+    val uploader: String,
+    val durationLabel: String,
+    val source: String,
+    val maxSizeMb: Int,
+    val options: List<MediaOptionItem>,
+    val downloadResult: MediaDownloadResult? = null,
+)
+
 data class ChatReply(
     val reply: String,
     val ttsText: String,
     val mode: String,
     val personaName: String,
     val hasApprovals: Boolean,
+    val mediaCard: MediaCardData? = null,
 )
 
 data class OutboxMessageItem(
@@ -426,12 +454,69 @@ object YunoApiClient {
         val res = requestJson(baseUrl, "/v1/mobile/chat", "POST", token, payload, timeoutMs = 60000)
         val pObj = res.optJSONObject("persona") ?: JSONObject()
         val aprs = res.optJSONArray("approval_requests") ?: JSONArray()
+        val mcObj = res.optJSONObject("media_card")
         return ChatReply(
             reply = res.optString("reply", ""),
             ttsText = res.optString("tts_text", ""),
             mode = res.optString("mode", ""),
             personaName = pObj.optString("display_name", "MyPrivateBot"),
             hasApprovals = aprs.length() > 0,
+            mediaCard = mcObj?.let { parseMediaCard(it) },
+        )
+    }
+
+    private fun parseMediaCard(o: JSONObject): MediaCardData {
+        val optsArr = o.optJSONArray("options") ?: JSONArray()
+        val opts = buildList {
+            for (i in 0 until optsArr.length()) {
+                val x = optsArr.optJSONObject(i) ?: continue
+                add(
+                    MediaOptionItem(
+                        id = x.optString("id", ""),
+                        label = x.optString("label", ""),
+                        kind = x.optString("kind", "video"),
+                        ext = x.optString("ext", "mp4"),
+                        estSizeLabel = x.optString("est_size_label", ""),
+                    )
+                )
+            }
+        }
+        val drObj = o.optJSONObject("download_result")
+        val dr = drObj?.let {
+            MediaDownloadResult(
+                filename = it.optString("filename", "media"),
+                label = it.optString("label", ""),
+                sizeLabel = it.optString("size_label", ""),
+                downloadPath = it.optString("download_path", ""),
+                downloadUrl = it.optString("download_url", ""),
+            )
+        }
+        return MediaCardData(
+            mediaId = o.optString("media_id", ""),
+            title = o.optString("title", "Media"),
+            uploader = o.optString("uploader", ""),
+            durationLabel = o.optString("duration_label", "-"),
+            source = o.optString("source", "web"),
+            maxSizeMb = o.optInt("max_size_mb", 100),
+            options = opts,
+            downloadResult = dr,
+        )
+    }
+
+    suspend fun downloadMediaJob(
+        baseUrl: String,
+        token: String,
+        mediaId: String,
+        optionId: String,
+    ): MediaDownloadResult {
+        val payload = JSONObject().put("media_id", mediaId).put("option_id", optionId)
+        val res = requestJson(baseUrl, "/v1/mobile/media/download-job", "POST", token, payload, timeoutMs = 190000)
+        return MediaDownloadResult(
+            filename = res.optString("filename", "media"),
+            label = res.optString("label", ""),
+            sizeLabel = res.optString("size_label", ""),
+            downloadPath = res.optString("download_path", ""),
+            downloadUrl = res.optString("download_url", ""),
         )
     }
 

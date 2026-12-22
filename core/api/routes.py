@@ -64,6 +64,7 @@ class ChatResponse(BaseModel):
     text: str = ""
     attachments: List[Dict[str, Any]] = Field(default_factory=list)
     approval_requests: List[Dict[str, Any]] = Field(default_factory=list)
+    media_card: Optional[Dict[str, Any]] = None
     mode: str = "CHAT"
     task_id: Optional[str] = None
 
@@ -214,7 +215,7 @@ async def render_local_agenda_text(range_spec: str = "hari ini") -> str:
 KNOWN_COMMANDS = {
     "help", "status", "stats", "pair", "claim", "remind", "agenda", "snooze", "done",
     "busy", "unbusy", "sleep", "wake", "todo", "done_todo", "briefing", "reset",
-    "persona", "send",
+    "persona", "send", "video",
 }
 
 def _extract_send_remainder(raw_text: str) -> str:
@@ -789,6 +790,45 @@ async def execute_command(
             )
         return ChatResponse(text=f"⚠️ **{topic_rec['name']}**: {msg}", mode="COMMAND")
 
+    # 15b. !video <url> [mp3|720|1080] (Media Downloader - Owner-only, zero LLM)
+    if command == "video":
+        from core.media_downloader import (
+            probe_media, download_media, build_public_download_url,
+            format_media_card_text, _match_quick_option,
+        )
+        if not args:
+            return ChatResponse(
+                text=f"Gunakan: `{PREFIX}video <link YouTube/IG/dll>` (opsional: tambah `mp3` atau `720` di belakang untuk langsung unduh).",
+                mode="COMMAND",
+            )
+        target_url = args[0].strip()
+        quick_hint = args[1].strip() if len(args) > 1 else None
+        try:
+            card = await probe_media(target_url, owner_actor=f"{req.platform}:{req.external_id}")
+        except Exception as exc:
+            return ChatResponse(text=f"⚠️ {exc}", mode="COMMAND")
+        if quick_hint:
+            opt_id = _match_quick_option(card, quick_hint)
+            if opt_id:
+                try:
+                    dl = await download_media(card["media_id"], opt_id, platform=req.platform)
+                    dl["download_url"] = build_public_download_url(dl["download_path"])
+                    return ChatResponse(
+                        text=(
+                            f"✅ **{dl['title']}** ({dl['label']}, `{dl['size_label']}`) siap!\n"
+                            f"Unduh (berlaku 30 menit): {dl['download_url']}"
+                        ),
+                        mode="MEDIA_READY",
+                        media_card={**card, "download_result": dl},
+                    )
+                except Exception as exc:
+                    return ChatResponse(text=f"⚠️ {exc}", mode="COMMAND")
+        return ChatResponse(
+            text=format_media_card_text(card, prefix=PREFIX),
+            mode="MEDIA_CARD",
+            media_card=card,
+        )
+
     # 16. !model [list|<model_id>|fallback on|off|<m1,m2>] (Multi-Model Gemini Switcher)
     if command == "model":
         st = llm_provider.get_status_dict()
@@ -940,6 +980,46 @@ async def poll_outbox_endpoint(platform: str = "discord", limit: int = 10):
             if isinstance(it, dict) and it.get("content"):
                 it["content"] = sanitize_social_chat_text(it["content"])
     return {"items": items, "messages": items}
+
+
+class MediaDownloadJobRequest(BaseModel):
+    media_id: str
+    option_id: str
+    platform: str = "discord"
+    external_id: str = ""
+
+
+@router.post("/media/download-job", dependencies=[Depends(verify_service_auth)])
+async def adapter_media_download_job(req: MediaDownloadJobRequest, request: Request):
+    from core.media_downloader import download_media, build_public_download_url
+    principal = await db.resolve_principal(req.platform, req.external_id)
+    if principal.get("trust_level") != "owner":
+        raise HTTPException(status_code=403, detail="Akses ditolak: hanya Owner yang boleh mengunduh media.")
+    try:
+        res = await download_media(req.media_id, req.option_id, platform=req.platform)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=422, detail=str(re_err))
+    res["download_url"] = build_public_download_url(res["download_path"], str(request.base_url))
+    return res
+
+
+@router.get("/media/download/{token}")
+async def serve_temp_media_download(token: str, request: Request):
+    from fastapi.responses import FileResponse
+    from core.media_downloader import get_download_file
+    from core.security import verify_dashboard_network_access
+    await verify_dashboard_network_access(request)
+    rec = get_download_file(token)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Tautan unduhan tidak ditemukan atau sudah kedaluwarsa (>30 menit).")
+    return FileResponse(
+        path=rec["path"],
+        media_type=rec["content_type"],
+        filename=rec["filename"],
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/outbox/desktop-poll", dependencies=[Depends(verify_service_auth)])

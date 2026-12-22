@@ -133,6 +133,8 @@ import com.myprivatebot.mobile.data.NotifItem
 import com.myprivatebot.mobile.data.PersonaOption
 import com.myprivatebot.mobile.data.PrefsStore
 import com.myprivatebot.mobile.data.ProactiveRuleItem
+import com.myprivatebot.mobile.data.MediaCardData
+import com.myprivatebot.mobile.data.MediaDownloadResult
 import com.myprivatebot.mobile.data.ProactiveSettingsData
 import com.myprivatebot.mobile.data.PushConfigData
 import com.myprivatebot.mobile.data.TodoItem
@@ -394,6 +396,10 @@ fun YunoMobileApp(
     var hasHiddenChatHistory by remember { mutableStateOf(false) }
     var todosList by remember { mutableStateOf<List<TodoItem>>(emptyList()) }
     var pushConfig by remember { mutableStateOf<PushConfigData?>(null) }
+    var activeMediaCard by remember { mutableStateOf<MediaCardData?>(null) }
+    var mediaDlBusy by remember { mutableStateOf(false) }
+    var mediaDlError by remember { mutableStateOf("") }
+    var mediaDlResult by remember { mutableStateOf<MediaDownloadResult?>(null) }
     var isSending by remember { mutableStateOf(false) }
 
     var notifAccessGranted by remember { mutableStateOf(YunoAlerts.isNotificationListenerEnabled(context)) }
@@ -595,8 +601,14 @@ fun YunoMobileApp(
                     Regex("^(?:[^a-zA-Z0-9\\s]+|[a-zA-Z0-9_]+!)\\s*([a-zA-Z0-9_]+)").find(raw)
                         ?.groupValues?.getOrNull(1)?.lowercase()
                 }
-                val isEphemeralReply = res.mode in setOf("FINANCE_REDACTED", "SLEEP", "ERROR") ||
-                    cmdWord in setOf("claim", "pair", "reset", "money", "keuangan", "income", "expense", "transfer")
+                val isEphemeralReply = res.mode in setOf("FINANCE_REDACTED", "SLEEP", "ERROR", "MEDIA_CARD", "MEDIA_READY") ||
+                    cmdWord in setOf("claim", "pair", "reset", "money", "keuangan", "income", "expense", "transfer", "video")
+                if (res.mediaCard != null) {
+                    activeMediaCard = res.mediaCard
+                    mediaDlResult = res.mediaCard.downloadResult
+                    mediaDlError = ""
+                    mediaDlBusy = false
+                }
                 val updated = if (isEphemeralReply) {
                     val negBase = -System.currentTimeMillis()
                     val baseWithNegUser = if (chatMessages.lastOrNull()?.role == "user" && chatMessages.lastOrNull()?.id == 0L) {
@@ -714,6 +726,81 @@ fun YunoMobileApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(pal.bg.copy(alpha = wallpaperDimAlpha)),
+            )
+        }
+
+        val currentMedia = activeMediaCard
+        if (currentMedia != null) {
+            AlertDialog(
+                onDismissRequest = { if (!mediaDlBusy) activeMediaCard = null },
+                title = { Text(currentMedia.title, maxLines = 2) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "${currentMedia.source} • ${currentMedia.durationLabel}${if (currentMedia.uploader.isNotBlank()) " • ${currentMedia.uploader}" else ""} • maks ${currentMedia.maxSizeMb} MB",
+                            fontSize = 11.5.sp,
+                            color = pal.textSecondary,
+                        )
+                        val dlRes = mediaDlResult
+                        if (dlRes != null) {
+                            Text("Siap diunduh: ${dlRes.filename} (${dlRes.sizeLabel})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Button(
+                                onClick = {
+                                    val base = prefs.serverUrl.trimEnd('/')
+                                    val target = if (dlRes.downloadPath.startsWith("/")) "$base${dlRes.downloadPath}" else dlRes.downloadUrl
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Unduh File (${dlRes.sizeLabel})")
+                            }
+                            Text("Tautan aktif 30 menit lalu otomatis dihapus.", fontSize = 11.sp, color = pal.textSecondary)
+                        } else {
+                            if (mediaDlBusy) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Text("Mengunduh media di server...", fontSize = 12.sp)
+                                }
+                            }
+                            if (mediaDlError.isNotBlank()) {
+                                Text(mediaDlError, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                            currentMedia.options.forEach { opt ->
+                                OutlinedButton(
+                                    onClick = {
+                                        mediaDlBusy = true
+                                        mediaDlError = ""
+                                        scope.launch {
+                                            runCatching {
+                                                YunoApiClient.downloadMediaJob(
+                                                    prefs.serverUrl,
+                                                    prefs.bearerToken,
+                                                    currentMedia.mediaId,
+                                                    opt.id,
+                                                )
+                                            }.onSuccess {
+                                                mediaDlResult = it
+                                                mediaDlBusy = false
+                                            }.onFailure {
+                                                mediaDlError = it.message ?: "Gagal mengunduh media."
+                                                mediaDlBusy = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !mediaDlBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("${opt.label} (${opt.estSizeLabel})", fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { activeMediaCard = null }, enabled = !mediaDlBusy) { Text("Tutup") }
+                },
             )
         }
 

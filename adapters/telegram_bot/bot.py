@@ -8,8 +8,8 @@ import base64
 import hashlib
 import httpx
 from dotenv import load_dotenv
-from telegram import Update
-from telegram.ext import Application, MessageHandler, CommandHandler, ContextTypes, filters
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, MessageHandler, CommandHandler, CallbackQueryHandler, ContextTypes, filters
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
@@ -62,6 +62,84 @@ async def send_telegram_reply(update: Update, text: str, attachments_meta: list 
                 await message.reply_document(document=doc_io, filename=att["filename"])
             except Exception as e:
                 print(f"[TELEGRAM ADAPTER WARNING] Gagal mengirim file: {e}")
+
+
+async def _deliver_media_result_telegram(message, dl: dict):
+    dl_path = dl.get("download_path") or ""
+    dl_url = dl.get("download_url") or f"{CORE_URL}{dl_path}"
+    caption = f"✅ {dl.get('title', 'Media')} ({dl.get('label', '')}, {dl.get('size_label', '')})"
+    if dl.get("can_inline_upload") and dl_path:
+        try:
+            fres = await http_client.get(f"{CORE_URL}{dl_path}", timeout=90.0)
+            if fres.status_code == 200 and len(fres.content) <= 45 * 1024 * 1024:
+                bio = io.BytesIO(fres.content)
+                bio.name = dl.get("filename", "media.mp4")
+                if dl.get("kind") == "audio":
+                    await message.reply_audio(audio=bio, filename=bio.name, caption=caption[:1000])
+                elif str(bio.name).lower().endswith(".mp4"):
+                    await message.reply_video(video=bio, filename=bio.name, caption=caption[:1000])
+                else:
+                    await message.reply_document(document=bio, filename=bio.name, caption=caption[:1000])
+                return
+        except Exception as exc:
+            print(f"[TELEGRAM MEDIA UPLOAD WARNING] {exc}")
+    await message.reply_text(
+        f"{caption}\nUkuran melebihi batas kirim Telegram (45 MB) — unduh via tautan sementara (TTL 30 menit):\n{dl_url}"
+    )
+
+
+def _build_media_markup(card: dict) -> InlineKeyboardMarkup:
+    media_id = card.get("media_id", "")
+    rows = []
+    cur_row = []
+    for opt in (card.get("options") or [])[:6]:
+        cb = f"vid:{media_id}:{opt['id']}"[:64]
+        btn = InlineKeyboardButton(text=f"{opt['label']} ({opt.get('est_size_label', '')})"[:40], callback_data=cb)
+        cur_row.append(btn)
+        if len(cur_row) == 2:
+            rows.append(cur_row)
+            cur_row = []
+    if cur_row:
+        rows.append(cur_row)
+    return InlineKeyboardMarkup(rows)
+
+
+async def handle_media_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    parts = query.data.split(":", 2)
+    if len(parts) != 3:
+        await query.answer("Data tombol tidak valid.", show_alert=True)
+        return
+    _, media_id, option_id = parts
+    await query.answer("Memproses unduhan...")
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    payload = {
+        "media_id": media_id,
+        "option_id": option_id,
+        "platform": "telegram",
+        "external_id": str(query.from_user.id),
+    }
+    body_bytes = json.dumps(payload).encode("utf-8")
+    headers = make_headers(body_bytes)
+    try:
+        res = await http_client.post(
+            f"{CORE_URL}/v1/media/download-job",
+            content=body_bytes,
+            headers=headers,
+            timeout=190.0,
+        )
+        if res.status_code != 200:
+            detail = res.json().get("detail", res.text) if res.headers.get("content-type", "").startswith("application/json") else res.text
+            await query.message.reply_text(f"⚠️ Gagal unduh: {detail}")
+            return
+        await _deliver_media_result_telegram(query.message, res.json())
+    except Exception as exc:
+        await query.message.reply_text(f"⚠️ Error unduh media: {exc}")
 
 
 async def poll_outbox_job(context: ContextTypes.DEFAULT_TYPE):
@@ -144,7 +222,13 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if res.status_code == 200:
             data = res.json()
             if data.get("should_reply", True) and data.get("text"):
-                await send_telegram_reply(update, data["text"], data.get("attachments", []))
+                media_card = data.get("media_card")
+                if media_card and not media_card.get("download_result"):
+                    await msg.reply_text(data["text"][:4000], reply_markup=_build_media_markup(media_card))
+                elif media_card and media_card.get("download_result"):
+                    await _deliver_media_result_telegram(msg, media_card["download_result"])
+                else:
+                    await send_telegram_reply(update, data["text"], data.get("attachments", []))
         else:
             print(f"[TELEGRAM ADAPTER ERROR] Core HTTP {res.status_code}: {res.text}")
     except Exception as e:
@@ -161,6 +245,7 @@ def main():
         app.job_queue.run_repeating(poll_outbox_job, interval=3.0, first=2.0)
 
     app.add_handler(CommandHandler(["start", "claim", "help"], handle_incoming))
+    app.add_handler(CallbackQueryHandler(handle_media_callback, pattern=r"^vid:"))
     app.add_handler(MessageHandler(filters.TEXT | filters.PHOTO, handle_incoming))
     app.run_polling(drop_pending_updates=True)
 

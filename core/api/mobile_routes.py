@@ -409,6 +409,7 @@ async def mobile_chat_endpoint(req: MobileChatRequest, auth: Dict[str, Any] = De
         "persona": {"slug": active.get("slug", "assistant"), "display_name": active.get("display_name", BOT_NAME)},
         "approval_requests": res.approval_requests or [],
         "attachments": res.attachments or [],
+        "media_card": res.media_card,
         "task_id": res.task_id,
     }
 
@@ -1243,3 +1244,25 @@ async def mobile_delete_proactive_rule(
         return {"status": "deleted", "rule_id": rule_id}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
+
+
+class MobileMediaDownloadRequest(BaseModel):
+    media_id: str
+    option_id: str
+
+
+@mobile_router.post("/media/download-job")
+async def mobile_media_download_job(
+    req: MobileMediaDownloadRequest,
+    request: Request,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.media_downloader import download_media, build_public_download_url
+    try:
+        res = await download_media(req.media_id, req.option_id, platform="mobile")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=422, detail=str(re_err))
+    res["download_url"] = build_public_download_url(res["download_path"], str(request.base_url))
+    return res

@@ -106,6 +106,82 @@ class ApprovalButtonView(discord.ui.View):
     async def reject_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._send_decision(interaction, "reject")
 
+
+class MediaFormatButton(discord.ui.Button):
+    def __init__(self, media_id: str, opt: dict):
+        label = f"{opt['label']} ({opt.get('est_size_label', '')})"[:80]
+        style = discord.ButtonStyle.primary if opt.get("kind") == "video" else discord.ButtonStyle.success
+        super().__init__(label=label, style=style)
+        self.media_id = media_id
+        self.option_id = opt["id"]
+
+    async def callback(self, interaction: discord.Interaction):
+        view: "MediaFormatButtonView" = self.view
+        if str(interaction.user.id) != str(DISCORD_OWNER_ID):
+            await interaction.response.send_message("Akses ditolak! Hanya Owner yang boleh mengunduh media.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        for child in view.children:
+            child.disabled = True
+        try:
+            await interaction.message.edit(view=view)
+        except Exception:
+            pass
+
+        payload = {
+            "media_id": self.media_id,
+            "option_id": self.option_id,
+            "platform": "discord",
+            "external_id": str(interaction.user.id),
+        }
+        body_bytes = json.dumps(payload).encode("utf-8")
+        headers = make_headers(body_bytes)
+        try:
+            res = await http_client.post(
+                f"{CORE_URL}/v1/media/download-job",
+                content=body_bytes,
+                headers=headers,
+                timeout=190.0,
+            )
+            if res.status_code != 200:
+                detail = res.json().get("detail", res.text) if res.headers.get("content-type", "").startswith("application/json") else res.text
+                await interaction.followup.send(f"⚠️ Gagal unduh: {detail}")
+                return
+            await _deliver_media_result_discord(interaction.followup.send, res.json())
+        except Exception as exc:
+            await interaction.followup.send(f"⚠️ Error unduh media: {exc}")
+
+
+class MediaFormatButtonView(discord.ui.View):
+    def __init__(self, card: dict):
+        super().__init__(timeout=600)
+        media_id = card.get("media_id", "")
+        for opt in (card.get("options") or [])[:5]:
+            self.add_item(MediaFormatButton(media_id, opt))
+
+
+async def _deliver_media_result_discord(send_fn, dl: dict):
+    dl_path = dl.get("download_path") or ""
+    dl_url = dl.get("download_url") or f"{CORE_URL}{dl_path}"
+    if dl.get("can_inline_upload") and dl_path:
+        try:
+            fres = await http_client.get(f"{CORE_URL}{dl_path}", timeout=60.0)
+            if fres.status_code == 200 and len(fres.content) <= 8 * 1024 * 1024:
+                file_obj = discord.File(io.BytesIO(fres.content), filename=dl.get("filename", "media.mp4"))
+                await send_fn(
+                    content=f"✅ **{dl.get('title', 'Media')}** ({dl.get('label', '')}, `{dl.get('size_label', '')}`)",
+                    file=file_obj,
+                )
+                return
+        except Exception as exc:
+            print(f"[DISCORD MEDIA UPLOAD WARNING] {exc}")
+    await send_fn(
+        content=(
+            f"✅ **{dl.get('title', 'Media')}** ({dl.get('label', '')}, `{dl.get('size_label', '')}`) siap!\n"
+            f"Ukuran melebihi batas upload Discord (8 MB) — unduh via tautan sementara (TTL 30 menit):\n{dl_url}"
+        )
+    )
+
 async def send_with_attachments(message_or_user, text: str, attachments_meta: list = None):
     files = []
     if attachments_meta:
@@ -238,7 +314,13 @@ async def on_message(message: discord.Message):
             if res.status_code == 200:
                 data = res.json()
                 if data.get("should_reply", True) and data.get("text"):
-                    await send_with_attachments(message, data["text"], data.get("attachments", []))
+                    media_card = data.get("media_card")
+                    if media_card and not media_card.get("download_result"):
+                        await message.reply(data["text"][:1900], view=MediaFormatButtonView(media_card))
+                    elif media_card and media_card.get("download_result"):
+                        await _deliver_media_result_discord(message.reply, media_card["download_result"])
+                    else:
+                        await send_with_attachments(message, data["text"], data.get("attachments", []))
                     for apr in data.get("approval_requests", []):
                         view = ApprovalButtonView(apr)
                         await message.channel.send(
