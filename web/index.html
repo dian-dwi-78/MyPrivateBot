@@ -259,6 +259,21 @@
     .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; font-size: 0.87rem; line-height: 1.5; white-space: pre-wrap; }
     .msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
     .msg.model { align-self: flex-start; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    .msg.has-ui { max-width: 94%; width: min(760px, 94%); }
+    .msg pre { background: var(--console-bg); color: var(--console-text); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.79rem; margin: 6px 0; white-space: pre; }
+    .msg code.inline-code { background: var(--panel-alt); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84em; }
+    .msg.user code.inline-code { background: rgba(255,255,255,0.2); border-color: rgba(255,255,255,0.28); color: #fff; }
+    .ui-widget-wrap { margin-top: 8px; border-radius: 12px; border: 1px solid rgba(6, 182, 212, 0.4); background: var(--panel); overflow: hidden; box-shadow: 0 4px 14px rgba(6, 182, 212, 0.1); }
+    .ui-widget-hdr { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; font-size: 0.75rem; font-weight: 600; color: var(--accent-hover); background: var(--accent-soft); border-bottom: 1px solid rgba(6, 182, 212, 0.25); }
+    html[data-theme="dark"] .ui-widget-hdr { color: #22d3ee; }
+    .ui-widget-frame { width: 100%; border: 0; display: block; background: transparent; }
+    .hint-banner { padding: 9px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32); color: #b45309; font-size: 0.82rem; margin-bottom: 10px; }
+    html[data-theme="dark"] .hint-banner { color: #fbbf24; }
+    .switch-label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.84rem; font-weight: 600; color: var(--text); cursor: pointer; margin: 0; }
+    .switch-label input[type="checkbox"] { width: auto; accent-color: var(--accent); cursor: pointer; }
+    .feat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+    .feat-item { background: var(--surface-inset); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; justify-content: space-between; }
+    .feat-desc { font-size: 0.76rem; color: var(--muted); }
 
     .log-console {
       height: 360px; overflow-y: auto; background: var(--console-bg); color: var(--console-text);
@@ -590,6 +605,47 @@
                 <div style="font-size: 0.82rem; color: var(--muted); margin-top: 4px;">Buka aplikasi Android -&gt; tab <b>Setup</b> -&gt; <b>Scan QR Code Pairing</b> (atau masukkan kode di atas secara manual).</div>
               </div>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Pengaturan Fitur</h2>
+                <p class="card-subtitle">Sakelar utama untuk sinkronisasi clipboard, automasi event, dan widget interaktif UI Sandbox.</p>
+              </div>
+              <div class="row">
+                <button id="btn-feat-refresh" type="button" class="icon-btn">Refresh</button>
+                <button id="btn-feat-save" type="button" class="primary icon-btn">Simpan Pengaturan Fitur</button>
+              </div>
+            </div>
+            <div class="feat-grid">
+              <div class="feat-item">
+                <label class="switch-label"><input type="checkbox" id="feat-clipboard-enabled" /> Clipboard Sync</label>
+                <div class="feat-desc">Sinkronisasi teks/link antar web, desktop, dan HP.</div>
+                <div>
+                  <label for="feat-clipboard-limit">Batas Riwayat Clipboard (10–100)</label>
+                  <input type="number" id="feat-clipboard-limit" min="10" max="100" value="20" />
+                </div>
+              </div>
+              <div class="feat-item">
+                <label class="switch-label"><input type="checkbox" id="feat-automations-enabled" /> Automations Engine</label>
+                <div class="feat-desc">Sakelar utama untuk seluruh aturan automasi berbasis event.</div>
+              </div>
+              <div class="feat-item">
+                <label class="switch-label"><input type="checkbox" id="feat-ui-sandbox-enabled" /> UI Sandbox (Widget Interaktif)</label>
+                <div class="feat-desc">Render widget HTML terisolasi langsung di dalam bubble chat.</div>
+                <div>
+                  <label for="feat-ui-theme">Tema Widget</label>
+                  <select id="feat-ui-theme">
+                    <option value="auto">Auto (Ikuti Tema Dashboard)</option>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                  </select>
+                </div>
+                <label class="switch-label" style="font-size: 0.8rem;"><input type="checkbox" id="feat-ui-allow-send" /> Izinkan Widget Mengirim Pesan</label>
+              </div>
+            </div>
+            <p id="feat-status" style="font-size: 0.81rem; color: var(--muted); margin-top: 10px;"></p>
           </div>
 
           <div class="card">
@@ -949,6 +1005,9 @@
               <button id="btn-chat-clear" class="icon-btn">Bersihkan Layar</button>
             </div>
           </div>
+          <div style="text-align: center; margin-bottom: 8px;">
+            <button id="btn-chat-load-older" type="button" class="icon-btn hidden">Muat pesan lebih lama</button>
+          </div>
           <div id="chat-box"></div>
           <div class="row">
             <input type="text" id="chat-input" placeholder="Tulis pesan atau perintah..." />
@@ -1023,6 +1082,28 @@
             <thead><tr><th>ID</th><th>Tipe</th><th>Konten Fakta</th><th>Provenance</th><th style="text-align: right;">Aksi</th></tr></thead>
             <tbody id="tbl-memories"></tbody>
           </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Clipboard Sync (Web &harr; Desktop &harr; HP)</h2>
+              <p class="card-subtitle">Sinkronisasi teks, link, atau snippet lintas perangkat. Data sensitif otomatis dilewati.</p>
+            </div>
+            <div class="row">
+              <button id="btn-clip-refresh" type="button" class="icon-btn">Refresh</button>
+              <button id="btn-clip-clear-all" type="button" class="danger icon-btn">Hapus Semua</button>
+            </div>
+          </div>
+          <div id="clip-disabled-banner" class="hint-banner hidden">
+            Clipboard Sync sedang nonaktif. Aktifkan kembali di card <strong>Pengaturan Fitur</strong> pada tab Overview.
+          </div>
+          <div class="row" style="gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <input type="text" id="clip-input" placeholder="Tempel teks atau perintah untuk dikirim ke clipboard..." style="flex: 1; min-width: 240px;" />
+            <button id="btn-clip-send" type="button" class="primary">Kirim ke Clipboard</button>
+          </div>
+          <div id="clip-status" style="font-size: 0.81rem; color: var(--muted); margin-bottom: 8px;"></div>
+          <div id="clip-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
         </div>
       </div>
 
@@ -1493,6 +1574,94 @@
             </table>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Automasi Berbasis Event (Automations)</h2>
+              <p class="card-subtitle">Picu notifikasi atau ringkasan AI otomatis saat event penting terjadi.</p>
+            </div>
+            <div class="row" style="flex-wrap: wrap;">
+              <span id="auto-master-badge" class="badge">Memuat...</span>
+              <button id="btn-auto-toggle-form" type="button" class="primary icon-btn">+ Buat Automasi</button>
+              <button id="btn-auto-refresh" type="button" class="icon-btn">Refresh</button>
+            </div>
+          </div>
+
+          <div id="auto-disabled-banner" class="hint-banner hidden">
+            Automations Engine sedang nonaktif. Aturan disimpan tetapi tidak akan berjalan sampai diaktifkan di <strong>Pengaturan Fitur</strong> (Overview).
+          </div>
+
+          <div id="auto-create-box" class="inset-panel hidden" style="margin-bottom: 14px;">
+            <div class="form-grid">
+              <div>
+                <label for="auto-name">Nama Aturan</label>
+                <input id="auto-name" type="text" placeholder="Contoh: Alert Notif Bank / HR" />
+              </div>
+              <div>
+                <label for="auto-event-type">Sumber Event</label>
+                <select id="auto-event-type">
+                  <option value="phone_notif">Notifikasi HP (phone_notif)</option>
+                  <option value="email_important">Email Penting (email_important)</option>
+                  <option value="desktop_battery">Baterai Desktop (desktop_battery)</option>
+                </select>
+              </div>
+              <div>
+                <label for="auto-cond-main" id="auto-cond-main-label">Keyword (pisah koma)</label>
+                <input id="auto-cond-main" type="text" placeholder="Contoh: bank, transfer, penting" />
+              </div>
+              <div>
+                <label for="auto-cond-extra" id="auto-cond-extra-label">Filter App / Pengirim (opsional)</label>
+                <input id="auto-cond-extra" type="text" placeholder="Contoh: whatsapp, gmail" />
+              </div>
+              <div>
+                <label for="auto-action-mode">Mode Aksi</label>
+                <select id="auto-action-mode">
+                  <option value="notify">Kirim Notifikasi Langsung (notify)</option>
+                  <option value="ai_summarize">Ringkas dengan AI (ai_summarize)</option>
+                </select>
+              </div>
+              <div>
+                <label for="auto-cooldown">Cooldown (menit)</label>
+                <input id="auto-cooldown" type="number" min="1" max="1440" value="15" />
+              </div>
+            </div>
+            <p id="auto-event-note" style="font-size: 0.78rem; color: var(--muted); margin-bottom: 10px;">
+              Catatan: Event <code>desktop_battery</code> aktif saat klien desktop melaporkan status baterai.
+            </p>
+            <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+              <div class="row" style="gap: 12px; flex-wrap: wrap;" id="auto-targets">
+                <span style="font-size: 0.78rem; font-weight: 600; color: var(--muted);">Target:</span>
+                <label class="switch-label" style="font-size: 0.82rem;"><input type="checkbox" value="desktop" checked /> Desktop</label>
+                <label class="switch-label" style="font-size: 0.82rem;"><input type="checkbox" value="mobile" checked /> HP</label>
+                <label class="switch-label" style="font-size: 0.82rem;"><input type="checkbox" value="telegram" /> Telegram</label>
+                <label class="switch-label" style="font-size: 0.82rem;"><input type="checkbox" value="discord" /> Discord</label>
+              </div>
+              <div class="row" style="gap: 8px;">
+                <button id="btn-auto-cancel" type="button" class="icon-btn">Batal</button>
+                <button id="btn-auto-save" type="button" class="primary icon-btn">Simpan Automasi</button>
+              </div>
+            </div>
+            <p id="auto-form-err" style="color: var(--danger); font-size: 0.82rem; margin-top: 8px;"></p>
+          </div>
+
+          <div id="auto-rules-status" style="font-size: 0.81rem; color: var(--muted); margin-bottom: 8px;"></div>
+          <div style="overflow-x: auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nama</th>
+                  <th>Event</th>
+                  <th>Kondisi</th>
+                  <th>Mode &amp; Target</th>
+                  <th>Status</th>
+                  <th style="text-align: right;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-auto-rules"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1691,8 +1860,8 @@
       document.getElementById("sidebar").classList.remove("open");
 
       if (_logTimer) { clearInterval(_logTimer); _logTimer = null; }
-      if (target === "tab-overview") { loadOverview(); loadMobileCompanionPanel(); }
-      if (target === "tab-chat") loadWebChatHistory();
+      if (target === "tab-overview") { loadOverview(); loadMobileCompanionPanel(); loadFeatureSettings(); }
+      if (target === "tab-chat") { loadFeatureSettings(); loadWebChatHistory(); }
       if (target === "tab-mqtt") loadMqttPage();
       if (target === "tab-approvals") loadApprovalsAndTools();
       if (target === "tab-google") {
@@ -1705,11 +1874,12 @@
         Promise.allSettled([
           loadMemories(),
           loadMemoryCandidates(),
-          loadMemoryCandidateHistory()
+          loadMemoryCandidateHistory(),
+          loadClipboard()
         ]);
       }
       if (target === "tab-personas") loadPersonas();
-      if (target === "tab-schedules") loadSchedulesPage();
+      if (target === "tab-schedules") { loadSchedulesPage(); loadAutomationRules(); }
       if (target === "tab-audit") {
         loadLiveLogs();
         loadAudit();
@@ -1747,7 +1917,12 @@
       document.getElementById("app-view").classList.toggle("hidden", !authenticated);
       document.getElementById("btn-logout").classList.toggle("hidden", !authenticated);
       document.getElementById("lnk-focus-chat").classList.toggle("hidden", !authenticated);
-      if (authenticated) loadOverview();
+      if (authenticated) {
+        loadOverview();
+        loadFeatureSettings();
+        loadClipboard();
+        loadAutomationRules();
+      }
       else if (_logTimer) { clearInterval(_logTimer); _logTimer = null; }
     }
 
@@ -2510,15 +2685,236 @@
     // ================= TAB 4: WEB CHAT =================
     let webChatPersonaSlug = "assistant";
     let webChatLatestMsgId = 0;
+    let webChatOldestMsgId = 0;
+    let webChatHasOlder = false;
+    let webChatHideBefore = 0;
+
+    let featureSettings = {
+      clipboard_sync_enabled: true,
+      clipboard_history_limit: 20,
+      automations_enabled: true,
+      ui_sandbox_enabled: true,
+      ui_sandbox_default_theme: "auto",
+      ui_sandbox_allow_send: true,
+    };
+
+    function resolveUiWidgetTheme() {
+      const pref = featureSettings.ui_sandbox_default_theme || "auto";
+      if (pref === "dark" || pref === "light") return pref;
+      return (document.documentElement.getAttribute("data-theme") || "light") === "dark" ? "dark" : "light";
+    }
+
+    function escapeHtmlSafe(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function formatInlineMdHtml(escaped) {
+      const stash = [];
+      let s = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
+        const idx = stash.length;
+        stash.push(`<code class="inline-code">${code}</code>`);
+        return `\u0000CODE${idx}\u0000`;
+      });
+      s = s.replace(/\*\*\*([\s\S]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+      s = s.replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^\*])\*([^\s\*](?:[^\*]*?[^\s\*])?)\*(?=[^\*]|$)/g, "$1<em>$2</em>");
+      s = s.replace(/(^|[^\w])_([^\s_](?:[^_]*?[^\s_])?)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+      s = s.replace(/^#{1,3}\s+(.+)$/gm, "<strong>$1</strong>");
+      return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => stash[Number(i)] || "");
+    }
+
+    function renderChatMarkdownHtml(raw) {
+      const src = String(raw || "");
+      const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+      let out = "";
+      let last = 0;
+      let m;
+      while ((m = fenceRe.exec(src)) !== null) {
+        if (m.index > last) {
+          out += formatInlineMdHtml(escapeHtmlSafe(src.slice(last, m.index)));
+        }
+        out += `<pre><code>${escapeHtmlSafe(m[2].replace(/\s+$/, ""))}</code></pre>`;
+        last = m.index + m[0].length;
+      }
+      if (last < src.length) {
+        out += formatInlineMdHtml(escapeHtmlSafe(src.slice(last)));
+      }
+      return out;
+    }
+
+    const uiDocCache = new Map();
+    const uiFrameRegistry = new Map();
+    let uiSending = false;
+
+    window.addEventListener("message", (ev) => {
+      if (ev.origin !== "null" || !ev.source) return;
+      const entry = uiFrameRegistry.get(ev.source);
+      if (!entry || !entry.iframe || !entry.iframe.isConnected) return;
+      const d = ev.data || {};
+      const type = String(d.type || "");
+      if ((type === "yuno:ui-resize" || type === "assistant:ui-resize") && typeof d.height === "number" && isFinite(d.height)) {
+        const h = Math.max(120, Math.min(Math.ceil(d.height), 1400));
+        entry.iframe.style.height = h + "px";
+      } else if ((type === "yuno:ui-send" || type === "assistant:ui-send") && typeof d.text === "string") {
+        if (!entry.allowSend || !featureSettings.ui_sandbox_allow_send) return;
+        const txt = d.text.trim();
+        if (!txt || txt.length > 16384 || uiSending) return;
+        uiSending = true;
+        Promise.resolve(submitWebChatText(txt)).finally(() => { uiSending = false; });
+      } else if ((type === "yuno:ui-link" || type === "assistant:ui-link") && typeof d.url === "string") {
+        try {
+          const u = new URL(d.url);
+          if (u.protocol === "http:" || u.protocol === "https:") {
+            window.open(u.href, "_blank", "noopener,noreferrer");
+          }
+        } catch (_) {}
+      }
+    });
+
+    function createUiWidgetCard(widgetId, title, initHeight) {
+      const wrap = document.createElement("div");
+      wrap.className = "ui-widget-wrap";
+      const hdr = document.createElement("div");
+      hdr.className = "ui-widget-hdr";
+      const lbl = document.createElement("span");
+      lbl.textContent = `Widget: ${title || "Widget Interaktif"}`;
+      const badge = document.createElement("span");
+      badge.className = "mono";
+      badge.textContent = "Sandbox";
+      hdr.append(lbl, badge);
+
+      const stateTxt = document.createElement("div");
+      stateTxt.style.padding = "10px 12px";
+      stateTxt.style.fontSize = "0.78rem";
+      stateTxt.style.color = "var(--muted)";
+
+      if (!featureSettings.ui_sandbox_enabled) {
+        stateTxt.textContent = "UI Sandbox sedang dinonaktifkan di Pengaturan Fitur.";
+        wrap.append(hdr, stateTxt);
+        return wrap;
+      }
+
+      const iframe = document.createElement("iframe");
+      iframe.className = "ui-widget-frame";
+      iframe.setAttribute("sandbox", "allow-scripts");
+      iframe.setAttribute("referrerpolicy", "no-referrer");
+      iframe.style.height = Math.max(120, Math.min(Number(initHeight) || 360, 1400)) + "px";
+
+      stateTxt.textContent = "Memuat widget interaktif...";
+      wrap.append(hdr, stateTxt, iframe);
+
+      const theme = resolveUiWidgetTheme();
+      const cacheKey = `${widgetId}:${theme}`;
+      const loadDoc = uiDocCache.has(cacheKey)
+        ? Promise.resolve(uiDocCache.get(cacheKey))
+        : api(`/ui/${encodeURIComponent(widgetId)}/document?theme=${encodeURIComponent(theme)}`).then(doc => {
+            uiDocCache.set(cacheKey, doc);
+            return doc;
+          });
+
+      loadDoc.then(doc => {
+        stateTxt.remove();
+        const allowSend = doc.allow_send !== false && featureSettings.ui_sandbox_allow_send !== false;
+        iframe.onload = () => {
+          if (iframe.contentWindow) {
+            uiFrameRegistry.set(iframe.contentWindow, { iframe, widgetId, allowSend });
+          }
+        };
+        if (doc.height && Number(doc.height) > 0) {
+          iframe.style.height = Math.max(120, Math.min(Number(doc.height), 1400)) + "px";
+        }
+        iframe.srcdoc = doc.srcdoc || "";
+      }).catch(err => {
+        stateTxt.textContent = "Widget tidak tersedia: " + (err?.message || "gagal memuat");
+      });
+      return wrap;
+    }
+
+    function renderBubbleBodyInto(container, role, text, bubbleEl = null) {
+      container.replaceChildren();
+      const src = String(text || "");
+      if (role === "user") {
+        container.textContent = src;
+        return;
+      }
+      const markerRe = /\[\[(?:UI_WIDGET|YUNO_UI):(ui_[a-f0-9]+)\|([^|\]]*)\|(\d+)\]\]/g;
+      let last = 0;
+      let hasUi = false;
+      let m;
+      while ((m = markerRe.exec(src)) !== null) {
+        hasUi = true;
+        if (m.index > last) {
+          const chunk = src.slice(last, m.index).trim();
+          if (chunk) {
+            const txtDiv = document.createElement("div");
+            txtDiv.innerHTML = renderChatMarkdownHtml(chunk);
+            container.appendChild(txtDiv);
+          }
+        }
+        container.appendChild(createUiWidgetCard(m[1], m[2], Number(m[3])));
+        last = m.index + m[0].length;
+      }
+      if (!hasUi) {
+        container.innerHTML = renderChatMarkdownHtml(src);
+        return;
+      }
+      if (bubbleEl) bubbleEl.classList.add("has-ui");
+      if (last < src.length) {
+        const tail = src.slice(last).trim();
+        if (tail) {
+          const tailDiv = document.createElement("div");
+          tailDiv.style.marginTop = "8px";
+          tailDiv.innerHTML = renderChatMarkdownHtml(tail);
+          container.appendChild(tailDiv);
+        }
+      }
+    }
+
+    function buildChatBubbleElement(role, text, meta = null) {
+      const div = document.createElement("div");
+      div.className = "msg " + (role === "user" ? "user" : "model");
+      const body = document.createElement("div");
+      renderBubbleBodyInto(body, role, text, div);
+      div.appendChild(body);
+      if (meta && meta.has_full_payload && Number(meta.id) > 0) {
+        const btnExpand = document.createElement("button");
+        btnExpand.type = "button";
+        btnExpand.className = "icon-btn";
+        btnExpand.style.marginTop = "8px";
+        btnExpand.style.fontSize = "0.75rem";
+        btnExpand.textContent = `Muat Lengkap (${Number(meta.full_chars || 0)} kar)`;
+        btnExpand.onclick = async () => {
+          btnExpand.disabled = true;
+          btnExpand.textContent = "Memuat...";
+          try {
+            const p = await api(`/chat/messages/${Number(meta.id)}/payload`);
+            renderBubbleBodyInto(body, role, p.content || "", div);
+            btnExpand.remove();
+          } catch (_) {
+            btnExpand.disabled = false;
+            btnExpand.textContent = "Gagal muat — Coba lagi";
+          }
+        };
+        div.appendChild(btnExpand);
+      }
+      return div;
+    }
 
     async function loadWebChatHistory() {
       const box = document.getElementById("chat-box");
       if (!box) return;
       try {
-        const d = await api("/chat/history?limit=40");
+        const d = await api("/chat/history?limit=35");
         webChatPersonaSlug = (d.active_persona && d.active_persona.slug) || "assistant";
         const latest = Number(d.latest_msg_id || 0);
         if (latest > webChatLatestMsgId) webChatLatestMsgId = latest;
+        webChatOldestMsgId = Number(d.oldest_msg_id || 0);
+        webChatHasOlder = Boolean(d.has_older);
         let hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + webChatPersonaSlug) || "0");
         try {
           const wmRes = await api("/chat/clear-watermark");
@@ -2528,14 +2924,46 @@
             : 0;
           localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, String(hideBefore));
         } catch (_) {}
+        webChatHideBefore = hideBefore;
         const restoreBtn = document.getElementById("btn-chat-restore");
         if (restoreBtn) restoreBtn.classList.toggle("hidden", hideBefore <= 0);
+        const visible = (d.messages || []).filter(m => !m.id || Number(m.id) > hideBefore);
+        const olderBtn = document.getElementById("btn-chat-load-older");
+        if (olderBtn) {
+          const showOlder = webChatHasOlder && (visible.length === 0 || !visible[0].id || Number(visible[0].id) > hideBefore);
+          olderBtn.classList.toggle("hidden", !showOlder);
+        }
         box.replaceChildren();
-        (d.messages || [])
-          .filter(m => !m.id || Number(m.id) > hideBefore)
-          .forEach(m => appendChatBubble(m.role, m.content));
+        visible.forEach(m => appendChatBubble(m.role, m.content, m));
       } catch (e) {}
     }
+
+    async function loadOlderWebChat() {
+      const box = document.getElementById("chat-box");
+      const btn = document.getElementById("btn-chat-load-older");
+      if (!box || !webChatHasOlder || webChatOldestMsgId <= 0) return;
+      if (btn) { btn.disabled = true; btn.textContent = "Memuat..."; }
+      try {
+        const d = await api(`/chat/history?limit=35&before_id=${webChatOldestMsgId}`);
+        webChatHasOlder = Boolean(d.has_older);
+        if (d.oldest_msg_id && Number(d.oldest_msg_id) > 0) {
+          webChatOldestMsgId = Number(d.oldest_msg_id);
+        }
+        const visible = (d.messages || []).filter(m => !m.id || Number(m.id) > webChatHideBefore);
+        const prevHeight = box.scrollHeight;
+        const prevScroll = box.scrollTop;
+        const frag = document.createDocumentFragment();
+        visible.forEach(m => frag.appendChild(buildChatBubbleElement(m.role, m.content, m)));
+        box.prepend(frag);
+        box.scrollTop = box.scrollHeight - prevHeight + prevScroll;
+        if (btn) btn.classList.toggle("hidden", !webChatHasOlder || visible.length === 0);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Muat pesan lebih lama"; }
+      }
+    }
+
+    const _btnChatLoadOlder = document.getElementById("btn-chat-load-older");
+    if (_btnChatLoadOlder) _btnChatLoadOlder.onclick = loadOlderWebChat;
 
     document.getElementById("btn-chat-restore").onclick = async () => {
       localStorage.setItem("mpb_web_chat_hide_" + webChatPersonaSlug, "0");
@@ -2554,27 +2982,35 @@
         } catch (_) {}
       }
       document.getElementById("chat-box").replaceChildren();
+      const olderBtn = document.getElementById("btn-chat-load-older");
+      if (olderBtn) olderBtn.classList.add("hidden");
       const restoreBtn = document.getElementById("btn-chat-restore");
       if (restoreBtn && webChatLatestMsgId > 0) restoreBtn.classList.remove("hidden");
     };
 
-    async function sendChatMessage() {
-      const input = document.getElementById("chat-input");
-      const text = input.value.trim();
-      if (!text) return;
-      input.value = "";
-      appendChatBubble("user", text);
+    async function submitWebChatText(text) {
+      const clean = String(text || "").trim();
+      if (!clean) return;
+      appendChatBubble("user", clean);
       try {
-        const res = await api("/chat", "POST", { text });
+        const res = await api("/chat", "POST", { text: clean });
         if (res.media_card) appendChatMediaCard(res.media_card);
         else if (res.text) appendChatBubble("model", res.text);
-        const isEphemeralCmd = /^([^a-z0-9\s]+|[a-z0-9_]+!)\s*(claim|pair|reset|money|keuangan|income|expense|transfer|video)\b/i.test(text);
+        const isEphemeralCmd = /^([^a-z0-9\s]+|[a-z0-9_]+!)\s*(claim|pair|reset|money|keuangan|income|expense|transfer|video)\b/i.test(clean);
         if (res.mode !== "FINANCE_REDACTED" && res.mode !== "SLEEP" && res.mode !== "ERROR" && res.mode !== "MEDIA_CARD" && res.mode !== "MEDIA_READY" && !isEphemeralCmd) {
           loadWebChatHistory();
         }
       } catch (e) {
         appendChatBubble("model", "[Error: " + e.message + "]");
       }
+    }
+
+    async function sendChatMessage() {
+      const input = document.getElementById("chat-input");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      await submitWebChatText(text);
     }
     function appendChatMediaCard(card) {
       const box = document.getElementById("chat-box");
@@ -2658,11 +3094,10 @@
       box.scrollTop = box.scrollHeight;
     }
 
-    function appendChatBubble(role, text) {
+    function appendChatBubble(role, text, meta = null) {
       const box = document.getElementById("chat-box");
-      const div = document.createElement("div");
-      div.className = "msg " + role;
-      div.textContent = text;
+      if (!box) return;
+      const div = buildChatBubbleElement(role, text, meta);
       box.appendChild(div);
       box.scrollTop = box.scrollHeight;
     }
@@ -4683,6 +5118,379 @@
           await loadProactiveRules();
         } catch (e) {
           errEl.textContent = e.message || "Gagal menyimpan aturan check-in AI.";
+        }
+      };
+    }
+
+    // ================= PENGATURAN FITUR, CLIPBOARD SYNC & AUTOMATIONS =================
+    function syncFeatureUiState() {
+      const clipEnabled = document.getElementById("feat-clipboard-enabled");
+      const clipLimit = document.getElementById("feat-clipboard-limit");
+      const autoEnabled = document.getElementById("feat-automations-enabled");
+      const uiEnabled = document.getElementById("feat-ui-sandbox-enabled");
+      const uiTheme = document.getElementById("feat-ui-theme");
+      const uiAllowSend = document.getElementById("feat-ui-allow-send");
+
+      if (clipEnabled) clipEnabled.checked = Boolean(featureSettings.clipboard_sync_enabled);
+      if (clipLimit) clipLimit.value = String(featureSettings.clipboard_history_limit || 20);
+      if (autoEnabled) autoEnabled.checked = Boolean(featureSettings.automations_enabled);
+      if (uiEnabled) uiEnabled.checked = Boolean(featureSettings.ui_sandbox_enabled);
+      if (uiTheme) uiTheme.value = featureSettings.ui_sandbox_default_theme || "auto";
+      if (uiAllowSend) uiAllowSend.checked = Boolean(featureSettings.ui_sandbox_allow_send);
+
+      const clipBanner = document.getElementById("clip-disabled-banner");
+      if (clipBanner) clipBanner.classList.toggle("hidden", Boolean(featureSettings.clipboard_sync_enabled));
+
+      const autoBanner = document.getElementById("auto-disabled-banner");
+      if (autoBanner) autoBanner.classList.toggle("hidden", Boolean(featureSettings.automations_enabled));
+      const autoBadge = document.getElementById("auto-master-badge");
+      if (autoBadge) {
+        autoBadge.textContent = featureSettings.automations_enabled ? "Engine Aktif" : "Engine Nonaktif";
+        autoBadge.className = "badge " + (featureSettings.automations_enabled ? "ok" : "warn");
+      }
+    }
+
+    async function loadFeatureSettings() {
+      const st = document.getElementById("feat-status");
+      try {
+        const res = await api("/features");
+        featureSettings = {
+          clipboard_sync_enabled: res.clipboard_sync_enabled !== false,
+          clipboard_history_limit: Math.max(10, Math.min(100, parseInt(res.clipboard_history_limit, 10) || 20)),
+          automations_enabled: res.automations_enabled !== false,
+          ui_sandbox_enabled: res.ui_sandbox_enabled !== false,
+          ui_sandbox_default_theme: ["auto", "dark", "light"].includes(res.ui_sandbox_default_theme) ? res.ui_sandbox_default_theme : "auto",
+          ui_sandbox_allow_send: res.ui_sandbox_allow_send !== false,
+        };
+        syncFeatureUiState();
+        if (st) st.textContent = "";
+      } catch (e) {
+        if (st) st.textContent = `Gagal memuat pengaturan fitur: ${e.message}`;
+      }
+    }
+
+    const _btnFeatRefresh = document.getElementById("btn-feat-refresh");
+    if (_btnFeatRefresh) _btnFeatRefresh.onclick = loadFeatureSettings;
+
+    const _btnFeatSave = document.getElementById("btn-feat-save");
+    if (_btnFeatSave) {
+      _btnFeatSave.onclick = async () => {
+        const st = document.getElementById("feat-status");
+        const rawLimit = parseInt(document.getElementById("feat-clipboard-limit")?.value || "20", 10);
+        const limit = Math.max(10, Math.min(100, Number.isNaN(rawLimit) ? 20 : rawLimit));
+        const payload = {
+          clipboard_sync_enabled: Boolean(document.getElementById("feat-clipboard-enabled")?.checked),
+          clipboard_history_limit: limit,
+          automations_enabled: Boolean(document.getElementById("feat-automations-enabled")?.checked),
+          ui_sandbox_enabled: Boolean(document.getElementById("feat-ui-sandbox-enabled")?.checked),
+          ui_sandbox_default_theme: document.getElementById("feat-ui-theme")?.value || "auto",
+          ui_sandbox_allow_send: Boolean(document.getElementById("feat-ui-allow-send")?.checked),
+        };
+        try {
+          const res = await api("/features", "POST", payload);
+          featureSettings = {
+            clipboard_sync_enabled: res.clipboard_sync_enabled !== undefined ? Boolean(res.clipboard_sync_enabled) : payload.clipboard_sync_enabled,
+            clipboard_history_limit: parseInt(res.clipboard_history_limit, 10) || payload.clipboard_history_limit,
+            automations_enabled: res.automations_enabled !== undefined ? Boolean(res.automations_enabled) : payload.automations_enabled,
+            ui_sandbox_enabled: res.ui_sandbox_enabled !== undefined ? Boolean(res.ui_sandbox_enabled) : payload.ui_sandbox_enabled,
+            ui_sandbox_default_theme: res.ui_sandbox_default_theme || payload.ui_sandbox_default_theme,
+            ui_sandbox_allow_send: res.ui_sandbox_allow_send !== undefined ? Boolean(res.ui_sandbox_allow_send) : payload.ui_sandbox_allow_send,
+          };
+          uiDocCache.clear();
+          syncFeatureUiState();
+          if (st) {
+            st.style.color = "var(--ok)";
+            st.textContent = "Pengaturan fitur berhasil disimpan.";
+            setTimeout(() => { if (st) { st.style.color = "var(--muted)"; st.textContent = ""; } }, 2500);
+          }
+          await Promise.allSettled([loadClipboard(), loadAutomationRules()]);
+        } catch (e) {
+          if (st) {
+            st.style.color = "var(--danger)";
+            st.textContent = `Gagal menyimpan pengaturan fitur: ${e.message}`;
+          }
+        }
+      };
+    }
+
+    async function loadClipboard() {
+      const box = document.getElementById("clip-list");
+      const st = document.getElementById("clip-status");
+      const banner = document.getElementById("clip-disabled-banner");
+      const inp = document.getElementById("clip-input");
+      const btnSend = document.getElementById("btn-clip-send");
+      if (!box) return;
+      try {
+        const res = await api("/clipboard?limit=20");
+        const enabled = res.enabled !== false;
+        featureSettings.clipboard_sync_enabled = enabled;
+        if (banner) banner.classList.toggle("hidden", enabled);
+        if (inp) inp.disabled = !enabled;
+        if (btnSend) btnSend.disabled = !enabled;
+        const items = res.items || [];
+        box.replaceChildren();
+        if (st) {
+          if (!enabled) st.textContent = "Sinkronisasi clipboard dinonaktifkan.";
+          else st.textContent = items.length ? `${items.length} item clipboard tersinkron (batas ${res.limit || 20}).` : "Belum ada riwayat clipboard.";
+        }
+        items.forEach(it => {
+          const row = document.createElement("div");
+          row.className = "inset-panel";
+          row.style.cssText = "padding: 10px 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;";
+          const left = document.createElement("div");
+          left.style.cssText = "min-width: 0; flex: 1;";
+          const meta = document.createElement("div");
+          meta.style.cssText = "display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.74rem; color: var(--muted);";
+          const srcBadge = document.createElement("span");
+          srcBadge.className = "badge info";
+          srcBadge.textContent = it.source_device || "web";
+          const kindSpan = document.createElement("span");
+          kindSpan.textContent = `${it.content_kind || "text"} • ${it.created_at || ""}`;
+          meta.append(srcBadge, kindSpan);
+
+          const body = document.createElement("div");
+          body.style.cssText = "font-size: 0.86rem; white-space: pre-wrap; word-break: break-word; margin-top: 5px;";
+          body.textContent = it.content || "";
+          left.append(meta, body);
+
+          const btnCopy = document.createElement("button");
+          btnCopy.type = "button";
+          btnCopy.className = "icon-btn";
+          btnCopy.textContent = "Salin";
+          btnCopy.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(it.content || "");
+              btnCopy.textContent = "Tersalin";
+              setTimeout(() => { btnCopy.textContent = "Salin"; }, 1400);
+            } catch (_) {
+              alert("Browser menolak akses clipboard.");
+            }
+          };
+          row.append(left, btnCopy);
+          box.appendChild(row);
+        });
+      } catch (e) {
+        if (st) st.textContent = `Gagal memuat clipboard: ${e.message}`;
+      }
+    }
+
+    const _btnClipRef = document.getElementById("btn-clip-refresh");
+    if (_btnClipRef) _btnClipRef.onclick = loadClipboard;
+
+    const _btnClipClearAll = document.getElementById("btn-clip-clear-all");
+    if (_btnClipClearAll) {
+      _btnClipClearAll.onclick = async () => {
+        if (!confirm("Hapus seluruh riwayat clipboard?")) return;
+        const st = document.getElementById("clip-status");
+        try {
+          await api("/clipboard", "DELETE");
+          await loadClipboard();
+        } catch (e) {
+          if (st) st.textContent = `Gagal menghapus clipboard: ${e.message}`;
+        }
+      };
+    }
+
+    const _btnClipSend = document.getElementById("btn-clip-send");
+    if (_btnClipSend) {
+      _btnClipSend.onclick = async () => {
+        const inp = document.getElementById("clip-input");
+        const st = document.getElementById("clip-status");
+        const val = (inp?.value || "").trim();
+        if (!val) return;
+        try {
+          await api("/clipboard", "POST", { content: val, source_device: "web" });
+          inp.value = "";
+          await loadClipboard();
+        } catch (e) {
+          if (st) st.textContent = e.message;
+        }
+      };
+    }
+
+    function updateAutoFormLabels() {
+      const evType = document.getElementById("auto-event-type")?.value || "phone_notif";
+      const mainLbl = document.getElementById("auto-cond-main-label");
+      const mainInp = document.getElementById("auto-cond-main");
+      const extraLbl = document.getElementById("auto-cond-extra-label");
+      const extraInp = document.getElementById("auto-cond-extra");
+      if (!mainLbl || !mainInp || !extraLbl || !extraInp) return;
+      if (evType === "desktop_battery") {
+        mainLbl.textContent = "Ambang Baterai Maks (%)";
+        mainInp.placeholder = "Contoh: 20";
+        extraLbl.textContent = "Filter Tambahan (opsional)";
+        extraInp.placeholder = "Tidak wajib untuk baterai";
+      } else if (evType === "email_important") {
+        mainLbl.textContent = "Keyword Subjek/Isi (pisah koma)";
+        mainInp.placeholder = "Contoh: invoice, urgent, hr";
+        extraLbl.textContent = "Pengirim / Sender (opsional)";
+        extraInp.placeholder = "Contoh: boss@company.com";
+      } else {
+        mainLbl.textContent = "Keyword Notifikasi (pisah koma)";
+        mainInp.placeholder = "Contoh: bank, transfer, penting";
+        extraLbl.textContent = "Nama App (opsional)";
+        extraInp.placeholder = "Contoh: whatsapp, telegram";
+      }
+    }
+
+    const _selAutoEvent = document.getElementById("auto-event-type");
+    if (_selAutoEvent) _selAutoEvent.addEventListener("change", updateAutoFormLabels);
+
+    function formatAutomationCondition(r) {
+      const cond = r.condition || {};
+      if (r.event_type === "desktop_battery") {
+        return `<= ${cond.max_pct ?? 20}% (saat klien desktop lapor)`;
+      }
+      if (r.event_type === "email_important") {
+        return [cond.keywords ? `kw: ${cond.keywords}` : "", cond.senders ? `dari: ${cond.senders}` : ""]
+          .filter(Boolean).join(" | ") || "(semua email penting)";
+      }
+      return [cond.keywords ? `kw: ${cond.keywords}` : "", cond.apps ? `app: ${cond.apps}` : ""]
+        .filter(Boolean).join(" | ") || "(semua notifikasi penting)";
+    }
+
+    async function loadAutomationRules() {
+      const tbody = document.getElementById("tbl-auto-rules");
+      const st = document.getElementById("auto-rules-status");
+      const badge = document.getElementById("auto-master-badge");
+      const banner = document.getElementById("auto-disabled-banner");
+      if (!tbody) return;
+      try {
+        const res = await api("/automations");
+        const enabled = res.enabled !== false;
+        featureSettings.automations_enabled = enabled;
+        if (badge) {
+          badge.textContent = enabled ? "Engine Aktif" : "Engine Nonaktif";
+          badge.className = "badge " + (enabled ? "ok" : "warn");
+        }
+        if (banner) banner.classList.toggle("hidden", enabled);
+        const rules = res.rules || [];
+        tbody.replaceChildren();
+        if (st) st.textContent = rules.length ? `${rules.length} aturan automasi terdaftar.` : "Belum ada aturan automasi.";
+        rules.forEach(r => {
+          const tr = document.createElement("tr");
+
+          const tdN = document.createElement("td");
+          const nameDiv = document.createElement("div");
+          nameDiv.style.fontWeight = "600";
+          nameDiv.textContent = r.name || "-";
+          tdN.appendChild(nameDiv);
+          if (r.last_triggered_at) {
+            const trigDiv = document.createElement("div");
+            trigDiv.style.cssText = "font-size: 0.72rem; color: var(--muted);";
+            trigDiv.textContent = `Terakhir: ${r.last_triggered_at}`;
+            tdN.appendChild(trigDiv);
+          }
+
+          const tdE = document.createElement("td");
+          const evBadge = document.createElement("span");
+          evBadge.className = "badge info";
+          evBadge.textContent = r.event_type || "-";
+          tdE.appendChild(evBadge);
+
+          const tdC = document.createElement("td");
+          tdC.textContent = formatAutomationCondition(r);
+
+          const tdT = document.createElement("td");
+          const modeLabel = r.action_mode === "ai_summarize" ? "AI Summarize" : "Notify";
+          tdT.textContent = `${modeLabel} • ${(r.delivery_targets || []).join(", ") || "-"} (${r.cooldown_min ?? 15}m)`;
+
+          const tdS = document.createElement("td");
+          const stBadge = document.createElement("span");
+          stBadge.className = "badge " + (r.enabled ? "ok" : "warn");
+          stBadge.textContent = r.enabled ? "Aktif" : "Dijeda";
+          tdS.appendChild(stBadge);
+
+          const tdA = document.createElement("td");
+          tdA.style.cssText = "text-align: right; white-space: nowrap;";
+          const bTog = document.createElement("button");
+          bTog.type = "button";
+          bTog.className = "icon-btn";
+          bTog.textContent = r.enabled ? "Jeda" : "Aktifkan";
+          bTog.style.marginRight = "6px";
+          bTog.onclick = async () => {
+            try {
+              await api(`/automations/${encodeURIComponent(r.rule_id)}/toggle`, "POST", { enabled: !r.enabled });
+              await loadAutomationRules();
+            } catch (e) {
+              if (st) st.textContent = `Gagal ubah status: ${e.message}`;
+            }
+          };
+          const bDel = document.createElement("button");
+          bDel.type = "button";
+          bDel.className = "danger icon-btn";
+          bDel.textContent = "Hapus";
+          bDel.onclick = async () => {
+            if (!confirm(`Hapus automasi '${r.name}'?`)) return;
+            try {
+              await api(`/automations/${encodeURIComponent(r.rule_id)}`, "DELETE");
+              await loadAutomationRules();
+            } catch (e) {
+              if (st) st.textContent = `Gagal hapus automasi: ${e.message}`;
+            }
+          };
+          tdA.append(bTog, bDel);
+          tr.append(tdN, tdE, tdC, tdT, tdS, tdA);
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        if (st) st.textContent = `Gagal memuat automasi: ${e.message}`;
+      }
+    }
+
+    const _btnAutoRef = document.getElementById("btn-auto-refresh");
+    if (_btnAutoRef) _btnAutoRef.onclick = loadAutomationRules;
+    const _btnAutoTog = document.getElementById("btn-auto-toggle-form");
+    if (_btnAutoTog) {
+      _btnAutoTog.onclick = () => {
+        updateAutoFormLabels();
+        document.getElementById("auto-create-box")?.classList.toggle("hidden");
+      };
+    }
+    const _btnAutoCan = document.getElementById("btn-auto-cancel");
+    if (_btnAutoCan) _btnAutoCan.onclick = () => document.getElementById("auto-create-box")?.classList.add("hidden");
+    const _btnAutoSave = document.getElementById("btn-auto-save");
+    if (_btnAutoSave) {
+      _btnAutoSave.onclick = async () => {
+        const name = (document.getElementById("auto-name")?.value || "").trim();
+        const evType = document.getElementById("auto-event-type")?.value || "phone_notif";
+        const mainCond = (document.getElementById("auto-cond-main")?.value || "").trim();
+        const extraCond = (document.getElementById("auto-cond-extra")?.value || "").trim();
+        const actionMode = document.getElementById("auto-action-mode")?.value || "notify";
+        const cooldownRaw = parseInt(document.getElementById("auto-cooldown")?.value || "15", 10);
+        const cooldown = Math.max(1, Math.min(1440, Number.isNaN(cooldownRaw) ? 15 : cooldownRaw));
+        const errEl = document.getElementById("auto-form-err");
+        if (errEl) errEl.textContent = "";
+        if (!name) {
+          if (errEl) errEl.textContent = "Nama automasi wajib diisi.";
+          return;
+        }
+        const targets = Array.from(document.querySelectorAll("#auto-targets input[type=checkbox]:checked")).map(c => c.value);
+        let condition = {};
+        if (evType === "desktop_battery") {
+          condition = { max_pct: parseInt(mainCond || "20", 10) || 20, discharging_only: true };
+        } else if (evType === "phone_notif") {
+          condition = { keywords: mainCond, apps: extraCond };
+        } else {
+          condition = { keywords: mainCond, senders: extraCond };
+        }
+        try {
+          await api("/automations", "POST", {
+            name,
+            event_type: evType,
+            condition,
+            action_mode: actionMode,
+            delivery_targets: targets.length ? targets : ["desktop"],
+            cooldown_min: cooldown,
+            enabled: true,
+          });
+          document.getElementById("auto-name").value = "";
+          document.getElementById("auto-cond-main").value = "";
+          document.getElementById("auto-cond-extra").value = "";
+          document.getElementById("auto-create-box")?.classList.add("hidden");
+          await loadAutomationRules();
+        } catch (e) {
+          if (errEl) errEl.textContent = e.message;
         }
       };
     }

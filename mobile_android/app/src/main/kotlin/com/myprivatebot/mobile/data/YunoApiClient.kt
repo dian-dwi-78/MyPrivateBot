@@ -8,6 +8,8 @@ import java.io.BufferedReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
 
 data class PersonaOption(
     val slug: String,
@@ -104,6 +106,13 @@ data class ChatReply(
     val personaName: String,
     val hasApprovals: Boolean,
     val mediaCard: MediaCardData? = null,
+)
+
+data class MobileHistoryPage(
+    val messages: List<LocalChatMsg>,
+    val hasOlder: Boolean,
+    val oldestMsgId: Long,
+    val latestMsgId: Long,
 )
 
 data class OutboxMessageItem(
@@ -204,6 +213,57 @@ data class PushConfigData(
     val ntfyUrl: String = "",
     val hasToken: Boolean = false,
     val ntfyEnabled: Boolean = false,
+)
+
+data class ClipboardSyncItem(
+    val itemId: Int,
+    val content: String,
+    val contentHash: String,
+    val sourceDevice: String,
+    val contentKind: String,
+    val createdAt: String,
+)
+
+data class ClipboardSyncResponse(
+    val enabled: Boolean,
+    val limit: Int,
+    val items: List<ClipboardSyncItem>,
+)
+
+data class AutomationRuleItem(
+    val ruleId: Int,
+    val name: String,
+    val eventType: String,
+    val conditionSummary: String,
+    val actionMode: String,
+    val deliveryTargets: List<String>,
+    val cooldownMin: Int,
+    val enabled: Boolean,
+    val lastTriggeredAt: String = "",
+    val createdAt: String = "",
+)
+
+data class AutomationsResponse(
+    val enabled: Boolean,
+    val rules: List<AutomationRuleItem>,
+)
+
+data class MobileUiDocument(
+    val widgetId: String,
+    val title: String,
+    val height: Int,
+    val allowSend: Boolean,
+    val srcdoc: String,
+    val bridgeToken: String,
+)
+
+data class FeatureSettings(
+    val clipboardSyncEnabled: Boolean = true,
+    val clipboardHistoryLimit: Int = 50,
+    val automationsEnabled: Boolean = true,
+    val uiSandboxEnabled: Boolean = true,
+    val uiSandboxDefaultTheme: String = "auto",
+    val uiSandboxAllowSend: Boolean = false,
 )
 
 object YunoApiClient {
@@ -404,10 +464,21 @@ object YunoApiClient {
         return parseMobileState(res)
     }
 
-    suspend fun fetchHistory(baseUrl: String, token: String, limit: Int = 40): List<LocalChatMsg> {
-        val res = requestJson(baseUrl, "/v1/mobile/history?limit=$limit", "GET", token)
+    suspend fun fetchHistoryPage(
+        baseUrl: String,
+        token: String,
+        limit: Int = 40,
+        beforeId: Long? = null,
+    ): MobileHistoryPage {
+        val path = buildString {
+            append("/v1/mobile/history?limit=$limit")
+            if (beforeId != null && beforeId > 0L) {
+                append("&before_id=$beforeId")
+            }
+        }
+        val res = requestJson(baseUrl, path, "GET", token)
         val arr = res.optJSONArray("messages") ?: JSONArray()
-        return buildList {
+        val msgs = buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 add(
@@ -415,10 +486,22 @@ object YunoApiClient {
                         role = o.optString("role", "model"),
                         text = o.optString("content", ""),
                         id = o.optLong("id", 0L),
+                        hasFullPayload = o.optBoolean("has_full_payload", false),
+                        fullChars = o.optInt("full_chars", 0),
                     )
                 )
             }
         }
+        return MobileHistoryPage(
+            messages = msgs,
+            hasOlder = res.optBoolean("has_older", false),
+            oldestMsgId = res.optLong("oldest_msg_id", 0L),
+            latestMsgId = res.optLong("latest_msg_id", 0L),
+        )
+    }
+
+    suspend fun fetchHistory(baseUrl: String, token: String, limit: Int = 40): List<LocalChatMsg> {
+        return fetchHistoryPage(baseUrl, token, limit).messages
     }
 
     suspend fun updateMode(
@@ -1029,5 +1112,196 @@ object YunoApiClient {
             .put("persona_slug", personaSlug)
             .put("clear_before_id", clearBeforeId)
         requestJson(baseUrl, "/v1/mobile/chat/clear-watermark", "POST", token, payload)
+    }
+
+    private fun sha256Hex(text: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseClipboardItem(o: JSONObject): ClipboardSyncItem {
+        val content = o.optString("content", "")
+        val rawHash = o.optString("content_hash", "")
+        return ClipboardSyncItem(
+            itemId = o.optInt("item_id", 0),
+            content = content,
+            contentHash = if (rawHash.isNotBlank()) rawHash else if (content.isNotBlank()) sha256Hex(content) else "",
+            sourceDevice = o.optString("source_device", "unknown"),
+            contentKind = o.optString("content_kind", "text"),
+            createdAt = o.optString("created_at", ""),
+        )
+    }
+
+    suspend fun fetchClipboardResponse(baseUrl: String, token: String, limit: Int = 15): ClipboardSyncResponse {
+        val o = requestJson(baseUrl, "/v1/mobile/clipboard?limit=$limit", "GET", token)
+        val arr = o.optJSONArray("items") ?: JSONArray()
+        val items = buildList {
+            for (i in 0 until arr.length()) add(parseClipboardItem(arr.getJSONObject(i)))
+        }
+        return ClipboardSyncResponse(
+            enabled = o.optBoolean("enabled", true),
+            limit = o.optInt("limit", limit),
+            items = items,
+        )
+    }
+
+    suspend fun fetchClipboard(baseUrl: String, token: String, limit: Int = 15): List<ClipboardSyncItem> {
+        return fetchClipboardResponse(baseUrl, token, limit).items
+    }
+
+    suspend fun pushClipboard(
+        baseUrl: String,
+        token: String,
+        content: String,
+        sourceDevice: String = "android",
+    ): ClipboardSyncItem? {
+        val payload = JSONObject().put("content", content).put("source_device", sourceDevice)
+        val o = requestJson(baseUrl, "/v1/mobile/clipboard", "POST", token, payload)
+        val itemObj = o.optJSONObject("item") ?: return null
+        return parseClipboardItem(itemObj)
+    }
+
+    suspend fun clearClipboard(baseUrl: String, token: String) {
+        requestJson(baseUrl, "/v1/mobile/clipboard", "DELETE", token)
+    }
+
+    suspend fun fetchAutomationsResponse(baseUrl: String, token: String): AutomationsResponse {
+        val o = requestJson(baseUrl, "/v1/mobile/automations", "GET", token)
+        val arr = o.optJSONArray("rules") ?: JSONArray()
+        val rules = buildList {
+            for (i in 0 until arr.length()) {
+                val r = arr.getJSONObject(i)
+                val cond = r.optJSONObject("condition") ?: JSONObject()
+                val ev = r.optString("event_type", "phone_notif")
+                val cSum = if (ev == "desktop_battery") {
+                    "<= ${cond.optInt("max_pct", 20)}%"
+                } else {
+                    listOf(
+                        cond.optString("keywords", "").takeIf { it.isNotBlank() }?.let { "kw: $it" } ?: "",
+                        cond.optString("apps", "").ifBlank { cond.optString("senders", "") },
+                    ).filter { it.isNotBlank() }.joinToString(" | ").ifBlank { "penting" }
+                }
+                val tArr = r.optJSONArray("delivery_targets") ?: JSONArray()
+                val targets = buildList { for (j in 0 until tArr.length()) add(tArr.optString(j)) }
+                add(
+                    AutomationRuleItem(
+                        ruleId = r.optInt("rule_id", 0),
+                        name = r.optString("name", ""),
+                        eventType = ev,
+                        conditionSummary = cSum,
+                        actionMode = r.optString("action_mode", "notify"),
+                        deliveryTargets = targets,
+                        cooldownMin = r.optInt("cooldown_min", 15),
+                        enabled = r.optBoolean("enabled", true),
+                        lastTriggeredAt = if (r.isNull("last_triggered_at")) "" else r.optString("last_triggered_at", ""),
+                        createdAt = if (r.isNull("created_at")) "" else r.optString("created_at", ""),
+                    )
+                )
+            }
+        }
+        return AutomationsResponse(
+            enabled = o.optBoolean("enabled", true),
+            rules = rules,
+        )
+    }
+
+    suspend fun fetchAutomations(baseUrl: String, token: String): List<AutomationRuleItem> {
+        return fetchAutomationsResponse(baseUrl, token).rules
+    }
+
+    suspend fun createAutomation(
+        baseUrl: String,
+        token: String,
+        name: String,
+        eventType: String,
+        keywordsOrPct: String,
+        appsOrSenders: String,
+        aiSummarize: Boolean,
+        targets: List<String>,
+        cooldownMin: Int,
+        enabled: Boolean = true,
+    ) {
+        val cond = JSONObject()
+        when (eventType) {
+            "desktop_battery" -> cond.put("max_pct", keywordsOrPct.toIntOrNull() ?: 20).put("discharging_only", true)
+            "phone_notif" -> cond.put("keywords", keywordsOrPct).put("apps", appsOrSenders)
+            else -> cond.put("keywords", keywordsOrPct).put("senders", appsOrSenders)
+        }
+        val tArr = JSONArray()
+        targets.forEach { tArr.put(it) }
+        val payload = JSONObject()
+            .put("name", name)
+            .put("event_type", eventType)
+            .put("condition", cond)
+            .put("action_mode", if (aiSummarize) "ai_summarize" else "notify")
+            .put("delivery_targets", tArr)
+            .put("cooldown_min", cooldownMin.coerceIn(1, 1440))
+            .put("enabled", enabled)
+        requestJson(baseUrl, "/v1/mobile/automations", "POST", token, payload)
+    }
+
+    suspend fun toggleAutomation(baseUrl: String, token: String, ruleId: Int, enabled: Boolean) {
+        requestJson(
+            baseUrl,
+            "/v1/mobile/automations/$ruleId/toggle",
+            "POST",
+            token,
+            JSONObject().put("enabled", enabled),
+        )
+    }
+
+    suspend fun deleteAutomation(baseUrl: String, token: String, ruleId: Int) {
+        requestJson(baseUrl, "/v1/mobile/automations/$ruleId", "DELETE", token)
+    }
+
+    suspend fun fetchUiWidgetDocument(
+        baseUrl: String,
+        token: String,
+        widgetId: String,
+        theme: String = "dark",
+    ): MobileUiDocument {
+        val cleanTheme = if (theme.trim().lowercase() == "light") "light" else "dark"
+        val encodedId = URLEncoder.encode(widgetId.trim(), "UTF-8")
+        val o = requestJson(baseUrl, "/v1/mobile/ui/$encodedId/document?theme=$cleanTheme", "GET", token)
+        return MobileUiDocument(
+            widgetId = o.optString("widget_id", widgetId),
+            title = o.optString("title", "Widget").ifBlank { "Widget" },
+            height = o.optInt("height", 360),
+            allowSend = o.optBoolean("allow_send", false),
+            srcdoc = o.optString("srcdoc", ""),
+            bridgeToken = o.optString("bridge_token", ""),
+        )
+    }
+
+    private fun parseFeatureSettings(o: JSONObject): FeatureSettings = FeatureSettings(
+        clipboardSyncEnabled = o.optBoolean("clipboard_sync_enabled", true),
+        clipboardHistoryLimit = o.optInt("clipboard_history_limit", 50).coerceIn(10, 200),
+        automationsEnabled = o.optBoolean("automations_enabled", true),
+        uiSandboxEnabled = o.optBoolean("ui_sandbox_enabled", true),
+        uiSandboxDefaultTheme = o.optString("ui_sandbox_default_theme", "auto").lowercase().let {
+            if (it in setOf("auto", "dark", "light")) it else "auto"
+        },
+        uiSandboxAllowSend = o.optBoolean("ui_sandbox_allow_send", false),
+    )
+
+    suspend fun fetchFeatureSettings(baseUrl: String, token: String): FeatureSettings {
+        val o = requestJson(baseUrl, "/v1/mobile/features", "GET", token)
+        return parseFeatureSettings(o)
+    }
+
+    suspend fun updateFeatureSettings(
+        baseUrl: String,
+        token: String,
+        settings: FeatureSettings,
+    ): FeatureSettings {
+        val payload = JSONObject()
+            .put("clipboard_sync_enabled", settings.clipboardSyncEnabled)
+            .put("clipboard_history_limit", settings.clipboardHistoryLimit)
+            .put("automations_enabled", settings.automationsEnabled)
+            .put("ui_sandbox_enabled", settings.uiSandboxEnabled)
+            .put("ui_sandbox_default_theme", settings.uiSandboxDefaultTheme)
+            .put("ui_sandbox_allow_send", settings.uiSandboxAllowSend)
+        val o = requestJson(baseUrl, "/v1/mobile/features", "POST", token, payload)
+        return parseFeatureSettings(o)
     }
 }

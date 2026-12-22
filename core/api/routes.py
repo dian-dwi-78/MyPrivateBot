@@ -39,6 +39,12 @@ from core.scheduler import (
 )
 from core.agent import run_owner_agent_turn, stream_owner_agent_turn, process_approval_decision
 from core.memory_worker import wake_memory_worker
+from core.ui_sandbox import (
+    SUPPORTED_UI_PLATFORMS,
+    UI_WIDGET_PROMPT_INSTRUCTIONS,
+    extract_ui_widgets,
+    strip_ui_for_non_supporting_platform,
+)
 
 COMMAND_PREFIX = PREFIX
 
@@ -64,6 +70,7 @@ class ChatResponse(BaseModel):
     text: str = ""
     attachments: List[Dict[str, Any]] = Field(default_factory=list)
     approval_requests: List[Dict[str, Any]] = Field(default_factory=list)
+    ui_widgets: List[Dict[str, Any]] = Field(default_factory=list)
     media_card: Optional[Dict[str, Any]] = None
     mode: str = "CHAT"
     task_id: Optional[str] = None
@@ -1137,6 +1144,12 @@ async def _build_owner_system_instruction(
         "(mis. ```bash, ```fish, ```python, ```json) agar tampil rapi di jendela kode."
     )
 
+    plat_low = (platform or "").strip().lower()
+    if plat_low in SUPPORTED_UI_PLATFORMS:
+        feats = await db.get_feature_settings()
+        if feats.get("ui_sandbox_enabled", True):
+            system_instruction += "\n" + UI_WIDGET_PROMPT_INSTRUCTIONS
+
     return system_instruction
 
 
@@ -1333,10 +1346,17 @@ async def chat_endpoint(req: ChatRequest):
         return ChatResponse(text=ERROR_MESSAGES.get("system_error", f"Gangguan teknis: {e}"), mode="ERROR")
 
     clean_reply = strip_mode_tag(cut_to_sentence(reply_raw) if (reply_raw and truncated) else (reply_raw or fallback_reply))
+    feats = await db.get_feature_settings()
+    extracted_widgets: List[Dict[str, Any]] = []
+    if (req.platform or "").strip().lower() in SUPPORTED_UI_PLATFORMS and feats.get("ui_sandbox_enabled", True):
+        clean_reply, extracted_widgets = extract_ui_widgets(clean_reply)
+    else:
+        clean_reply = strip_ui_for_non_supporting_platform(clean_reply)
+
     body_text, attachments = extract_code_attachment(clean_reply)
     body_text = _apply_platform_style(body_text, req.platform)
 
-    await db.save_message(
+    saved_msg_id = await db.save_message(
         principal_id=principal_id,
         role="model",
         content=body_text,
@@ -1346,12 +1366,23 @@ async def chat_endpoint(req: ChatRequest):
         source_trust="owner",
         persona_slug=p_slug,
     )
+    if extracted_widgets:
+        await db.save_ui_widgets_for_message(
+            saved_msg_id,
+            extracted_widgets,
+            persona_slug=p_slug,
+            global_owner_id=GLOBAL_OWNER_ID,
+        )
 
     return ChatResponse(
         should_reply=True,
         text=body_text,
         attachments=attachments,
         approval_requests=approval_requests,
+        ui_widgets=[
+            {"widget_id": w["widget_id"], "title": w["title"], "height": w["height"]}
+            for w in extracted_widgets
+        ],
         mode="OWNER_AGENT",
         task_id=task_id
     )

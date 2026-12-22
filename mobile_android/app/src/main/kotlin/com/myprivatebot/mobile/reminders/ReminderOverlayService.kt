@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -260,16 +264,18 @@ private fun OverlayFlashSmsCard(
     val wallPath = remember { prefs.customWallpaperPath }
     val wallBitmap = com.myprivatebot.mobile.ui.rememberSampledBitmap(wallPath, 1080)
     val nowClock = remember { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()) }
+    val maxCardHeight = (LocalConfiguration.current.screenHeightDp * 0.80f).coerceAtLeast(320f).dp
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .widthIn(max = 420.dp)
+                .heightIn(max = maxCardHeight)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
                 .border(1.dp, pal.border, RoundedCornerShape(26.dp))
@@ -300,7 +306,7 @@ private fun OverlayFlashSmsCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     BrandAvatar(
                         presetKey = prefs.launcherPreset,
@@ -333,17 +339,26 @@ private fun OverlayFlashSmsCard(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
+                    TextButton(onClick = onDismiss) {
+                        Text("✕", color = pal.textSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(16.dp))
                         .background(pal.cardAltBg.copy(alpha = 0.88f))
                         .border(1.dp, pal.border, RoundedCornerShape(16.dp))
                         .padding(14.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (title.isNotBlank() && title != brandTitle) {
                             Text(
                                 text = title,
@@ -354,8 +369,8 @@ private fun OverlayFlashSmsCard(
                         }
                         Text(
                             text = body.ifBlank { title },
-                            fontSize = 17.sp,
-                            lineHeight = 23.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 22.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = pal.textPrimary,
                         )

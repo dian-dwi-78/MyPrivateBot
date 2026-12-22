@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -64,12 +65,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -120,12 +123,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.myprivatebot.mobile.R
 import com.myprivatebot.mobile.SharedIncomingPayload
 import com.myprivatebot.mobile.audio.VoiceRecorderHelper
 import com.myprivatebot.mobile.branding.LauncherBrandingManager
 import com.myprivatebot.mobile.data.AgendaData
 import com.myprivatebot.mobile.data.ApprovalItem
+import com.myprivatebot.mobile.data.AutomationRuleItem
+import com.myprivatebot.mobile.data.ClipboardSyncItem
+import com.myprivatebot.mobile.data.FeatureSettings
 import com.myprivatebot.mobile.data.FinanceSummaryData
 import com.myprivatebot.mobile.data.LocalChatMsg
 import com.myprivatebot.mobile.data.MobileStateResponse
@@ -158,6 +167,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -376,6 +386,9 @@ fun YunoMobileApp(
         )
     }
     var latestRemoteMsgId by remember { mutableStateOf(0L) }
+    var oldestChatMsgId by remember { mutableStateOf(0L) }
+    var hasOlderChatHistory by remember { mutableStateOf(false) }
+    var isLoadingOlderChat by remember { mutableStateOf(false) }
     var draftChatInput by remember { mutableStateOf("") }
 
     var pendingImageB64 by remember { mutableStateOf<String?>(null) }
@@ -396,6 +409,13 @@ fun YunoMobileApp(
     var hasHiddenChatHistory by remember { mutableStateOf(false) }
     var todosList by remember { mutableStateOf<List<TodoItem>>(emptyList()) }
     var pushConfig by remember { mutableStateOf<PushConfigData?>(null) }
+    var clipboardEnabled by remember { mutableStateOf(true) }
+    var clipboardLimit by remember { mutableIntStateOf(50) }
+    var clipboardItems by remember { mutableStateOf<List<ClipboardSyncItem>>(emptyList()) }
+    var automationsEnabled by remember { mutableStateOf(true) }
+    var automationRules by remember { mutableStateOf<List<AutomationRuleItem>>(emptyList()) }
+    var featureSettings by remember { mutableStateOf(FeatureSettings()) }
+    var markdownEnabled by remember { mutableStateOf(prefs.markdownEnabled) }
     var activeMediaCard by remember { mutableStateOf<MediaCardData?>(null) }
     var mediaDlBusy by remember { mutableStateOf(false) }
     var mediaDlError by remember { mutableStateOf("") }
@@ -479,7 +499,7 @@ fun YunoMobileApp(
             prefs.saveCachedWidgetState(st.toCachedWidgetState())
 
             coroutineScope {
-                val histDef = async { runCatching { YunoApiClient.fetchHistory(u, t, 40) }.getOrNull() }
+                val histDef = async { runCatching { YunoApiClient.fetchHistoryPage(u, t, 40) }.getOrNull() }
                 val wmDef = async { runCatching { YunoApiClient.fetchClearWatermarks(u, t) }.getOrNull() }
                 val aprDef = async { runCatching { YunoApiClient.listApprovals(u, t, "pending") }.getOrNull() }
                 val notifDef = async { runCatching { YunoApiClient.fetchNotificationsSummary(u, t, onlyImpFilter) }.getOrNull() }
@@ -489,11 +509,15 @@ fun YunoMobileApp(
                 val proSetDef = async { runCatching { YunoApiClient.fetchProactiveSettings(u, t) }.getOrNull() }
                 val todosDef = async { runCatching { YunoApiClient.fetchTodos(u, t, true) }.getOrNull() }
                 val pushDef = async { runCatching { YunoApiClient.fetchPushConfig(u, t) }.getOrNull() }
+                val clipDef = async { runCatching { YunoApiClient.fetchClipboardResponse(u, t, 15) }.getOrNull() }
+                val autoDef = async { runCatching { YunoApiClient.fetchAutomationsResponse(u, t) }.getOrNull() }
+                val featDef = async { runCatching { YunoApiClient.fetchFeatureSettings(u, t) }.getOrNull() }
 
-                val remoteHist = histDef.await()
+                val remotePage = histDef.await()
                 val remoteWms = wmDef.await()
-                if (remoteHist != null) {
-                    val maxId = remoteHist.maxOfOrNull { it.id } ?: 0L
+                if (remotePage != null) {
+                    val remoteHist = remotePage.messages
+                    val maxId = maxOf(remotePage.latestMsgId, remoteHist.maxOfOrNull { it.id } ?: 0L)
                     if (maxId > latestRemoteMsgId) latestRemoteMsgId = maxId
                     val clearBefore = if (remoteWms != null) {
                         val rw = remoteWms[st.activePersonaSlug.lowercase()] ?: 0L
@@ -504,14 +528,30 @@ fun YunoMobileApp(
                     }
                     hasHiddenChatHistory = clearBefore > 0L
                     val visible = remoteHist.filter { it.id <= 0L || it.id > clearBefore }
+                    val existingOlder = if (prevSlug == st.activePersonaSlug.lowercase() && remotePage.oldestMsgId > 0L) {
+                        chatMessages.filter { it.id > 0L && it.id > clearBefore && it.id < remotePage.oldestMsgId }
+                    } else {
+                        emptyList()
+                    }
                     val ephemeralTail = if (prevSlug == st.activePersonaSlug.lowercase()) {
                         chatMessages.filter { it.id < 0L }
                     } else {
                         emptyList()
                     }
-                    val merged = visible + ephemeralTail
+                    val merged = existingOlder + visible + ephemeralTail
                     chatMessages = merged
                     prefs.saveChatHistory(merged)
+                    if (existingOlder.isEmpty()) {
+                        oldestChatMsgId = remotePage.oldestMsgId
+                        hasOlderChatHistory = remotePage.hasOlder &&
+                            remotePage.oldestMsgId > 0L &&
+                            (clearBefore <= 0L || remotePage.oldestMsgId > clearBefore + 1L)
+                    } else {
+                        val curMin = existingOlder.minOfOrNull { it.id } ?: remotePage.oldestMsgId
+                        if (curMin < oldestChatMsgId || oldestChatMsgId <= 0L) {
+                            oldestChatMsgId = curMin
+                        }
+                    }
                 }
 
                 aprDef.await()?.let { approvals = it }
@@ -522,6 +562,31 @@ fun YunoMobileApp(
                 proSetDef.await()?.let { proactiveSettings = it }
                 todosDef.await()?.let { todosList = it }
                 pushDef.await()?.let { pushConfig = it }
+                featDef.await()?.let { fs ->
+                    featureSettings = fs
+                    clipboardEnabled = fs.clipboardSyncEnabled
+                    clipboardLimit = fs.clipboardHistoryLimit
+                    automationsEnabled = fs.automationsEnabled
+                }
+                clipDef.await()?.let { cRes ->
+                    clipboardEnabled = cRes.enabled
+                    clipboardLimit = cRes.limit
+                    clipboardItems = cRes.items
+                    val top = cRes.items.firstOrNull()
+                    if (top != null && cRes.enabled && prefs.autoClipboardSync && top.sourceDevice != "android" &&
+                        top.contentHash.isNotBlank() && top.contentHash != prefs.lastSyncedClipboardHash
+                    ) {
+                        prefs.lastSyncedClipboardHash = top.contentHash
+                        withContext(Dispatchers.Main) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("MyPrivateBot Clipboard", top.content))
+                        }
+                    }
+                }
+                autoDef.await()?.let { aRes ->
+                    automationsEnabled = aRes.enabled
+                    automationRules = aRes.rules
+                }
             }
 
             ReminderAlarmScheduler.syncAlarms(context, agendaData?.schedules ?: st.upcomingSchedules)
@@ -533,6 +598,35 @@ fun YunoMobileApp(
             statusBanner = e.message ?: "Gagal terhubung ke server"
         } finally {
             syncMutex.unlock()
+        }
+    }
+
+    fun loadOlderChatMessages() {
+        if (isLoadingOlderChat || !hasOlderChatHistory || oldestChatMsgId <= 0L) return
+        val u = prefs.serverUrl
+        val t = prefs.bearerToken
+        if (u.isBlank() || t.isBlank()) return
+        isLoadingOlderChat = true
+        val targetSlug = (state?.activePersonaSlug ?: prefs.getCachedWidgetState().activePersonaSlug).lowercase()
+        scope.launch {
+            try {
+                val page = YunoApiClient.fetchHistoryPage(u, t, limit = 40, beforeId = oldestChatMsgId)
+                val clearBefore = prefs.getChatClearBeforeId(targetSlug)
+                val visibleOlder = page.messages.filter { it.id <= 0L || it.id > clearBefore }
+                val existingIds = chatMessages.asSequence().map { it.id }.filter { it > 0L }.toSet()
+                val dedupedOlder = visibleOlder.filter { it.id <= 0L || it.id !in existingIds }
+                if (dedupedOlder.isNotEmpty()) {
+                    chatMessages = dedupedOlder + chatMessages
+                }
+                val anyFilteredOut = visibleOlder.size < page.messages.size
+                val nextOldest = if (page.oldestMsgId > 0L) page.oldestMsgId else oldestChatMsgId
+                oldestChatMsgId = nextOldest
+                hasOlderChatHistory = page.hasOlder && !anyFilteredOut && (clearBefore <= 0L || nextOldest > clearBefore + 1L)
+            } catch (e: Exception) {
+                statusBanner = e.message ?: "Gagal memuat pesan lebih lama"
+            } finally {
+                isLoadingOlderChat = false
+            }
         }
     }
 
@@ -706,7 +800,45 @@ fun YunoMobileApp(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && prefs.autoClipboardSync &&
+                clipboardEnabled && prefs.serverUrl.isNotBlank() && prefs.bearerToken.isNotBlank()
+            ) {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                    if (clipText.length in 1..4000) {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                            .digest(clipText.toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                        if (digest != prefs.lastSyncedClipboardHash) {
+                            prefs.lastSyncedClipboardHash = digest
+                            scope.launch {
+                                runCatching {
+                                    YunoApiClient.pushClipboard(prefs.serverUrl, prefs.bearerToken, clipText, "android")
+                                    val cRes = YunoApiClient.fetchClipboardResponse(prefs.serverUrl, prefs.bearerToken, 15)
+                                    clipboardEnabled = cRes.enabled
+                                    clipboardLimit = cRes.limit
+                                    clipboardItems = cRes.items
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val pal = LocalYunoPalette.current
+    val resolvedWidgetTheme = when (featureSettings.uiSandboxDefaultTheme) {
+        "light" -> "light"
+        "dark" -> "dark"
+        else -> if (pal.isDark) "dark" else "light"
+    }
     val currentSt = state
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
@@ -1025,6 +1157,13 @@ fun YunoMobileApp(
                     onSend = { sendComposerMessage() },
                     onOpenApprovals = { selectedTab = 2 },
                     hasHiddenHistory = hasHiddenChatHistory,
+                    hasOlderHistory = hasOlderChatHistory,
+                    isLoadingOlder = isLoadingOlderChat,
+                    onLoadOlderHistory = { loadOlderChatMessages() },
+                    markdownEnabled = markdownEnabled,
+                    widgetTheme = resolvedWidgetTheme,
+                    serverUrl = serverUrl,
+                    bearerToken = token,
                     onClearChatDisplay = {
                         val activeSlug = currentSt?.activePersonaSlug ?: prefs.getCachedWidgetState().activePersonaSlug
                         val maxSeenId = maxOf(
@@ -1039,6 +1178,8 @@ fun YunoMobileApp(
                             }
                         }
                         chatMessages = emptyList()
+                        oldestChatMsgId = 0L
+                        hasOlderChatHistory = false
                         prefs.saveChatHistory(emptyList())
                         statusBanner = "Tampilan chat dibersihkan (database & memori tetap aman)."
                     },
@@ -1310,6 +1451,79 @@ fun YunoMobileApp(
                             }.onFailure { statusBanner = it.message ?: "Gagal hapus check-in AI" }
                         }
                     },
+                    clipboardEnabled = clipboardEnabled,
+                    clipboardLimit = clipboardLimit,
+                    clipboardItems = clipboardItems,
+                    onSendClipboard = { txt ->
+                        scope.launch {
+                            runCatching {
+                                val saved = YunoApiClient.pushClipboard(prefs.serverUrl, prefs.bearerToken, txt, "android")
+                                if (saved != null && saved.contentHash.isNotBlank()) {
+                                    prefs.lastSyncedClipboardHash = saved.contentHash
+                                }
+                                val cRes = YunoApiClient.fetchClipboardResponse(prefs.serverUrl, prefs.bearerToken, 15)
+                                clipboardEnabled = cRes.enabled
+                                clipboardLimit = cRes.limit
+                                clipboardItems = cRes.items
+                                statusBanner = "Teks dikirim ke Clipboard Sync."
+                            }.onFailure { statusBanner = it.message ?: "Gagal kirim clipboard" }
+                        }
+                    },
+                    onClearClipboard = {
+                        scope.launch {
+                            runCatching {
+                                YunoApiClient.clearClipboard(prefs.serverUrl, prefs.bearerToken)
+                                clipboardItems = emptyList()
+                                prefs.lastSyncedClipboardHash = ""
+                                statusBanner = "Riwayat clipboard dibersihkan."
+                            }.onFailure { statusBanner = it.message ?: "Gagal hapus clipboard" }
+                        }
+                    },
+                    automationsEnabled = automationsEnabled,
+                    automationRules = automationRules,
+                    onCreateAutomation = { name, evType, kwOrPct, appsOrSenders, aiSum, targets, cooldown ->
+                        scope.launch {
+                            runCatching {
+                                YunoApiClient.createAutomation(
+                                    prefs.serverUrl,
+                                    prefs.bearerToken,
+                                    name,
+                                    evType,
+                                    kwOrPct,
+                                    appsOrSenders,
+                                    aiSum,
+                                    targets,
+                                    cooldown,
+                                    enabled = true,
+                                )
+                                val aRes = YunoApiClient.fetchAutomationsResponse(prefs.serverUrl, prefs.bearerToken)
+                                automationsEnabled = aRes.enabled
+                                automationRules = aRes.rules
+                                statusBanner = "Aturan automasi '$name' dibuat."
+                            }.onFailure { statusBanner = it.message ?: "Gagal buat automasi" }
+                        }
+                    },
+                    onToggleAutomation = { ruleId, nextEnabled ->
+                        scope.launch {
+                            runCatching {
+                                YunoApiClient.toggleAutomation(prefs.serverUrl, prefs.bearerToken, ruleId, nextEnabled)
+                                val aRes = YunoApiClient.fetchAutomationsResponse(prefs.serverUrl, prefs.bearerToken)
+                                automationsEnabled = aRes.enabled
+                                automationRules = aRes.rules
+                            }.onFailure { statusBanner = it.message ?: "Gagal ubah status automasi" }
+                        }
+                    },
+                    onDeleteAutomation = { ruleId ->
+                        scope.launch {
+                            runCatching {
+                                YunoApiClient.deleteAutomation(prefs.serverUrl, prefs.bearerToken, ruleId)
+                                val aRes = YunoApiClient.fetchAutomationsResponse(prefs.serverUrl, prefs.bearerToken)
+                                automationsEnabled = aRes.enabled
+                                automationRules = aRes.rules
+                                statusBanner = "Aturan automasi dihapus."
+                            }.onFailure { statusBanner = it.message ?: "Gagal hapus automasi" }
+                        }
+                    },
                 )
 
                 4 -> SettingsTab(
@@ -1318,6 +1532,24 @@ fun YunoMobileApp(
                     onThemeModeChanged = onThemeModeChanged,
                     notifAccessGranted = notifAccessGranted,
                     pushConfig = pushConfig,
+                    featureSettings = featureSettings,
+                    onUpdateFeatureSettings = { nextFs ->
+                        scope.launch {
+                            runCatching {
+                                val saved = YunoApiClient.updateFeatureSettings(prefs.serverUrl, prefs.bearerToken, nextFs)
+                                featureSettings = saved
+                                clipboardEnabled = saved.clipboardSyncEnabled
+                                clipboardLimit = saved.clipboardHistoryLimit
+                                automationsEnabled = saved.automationsEnabled
+                                statusBanner = "Pengaturan fitur tersimpan ke server."
+                            }.onFailure { statusBanner = it.message ?: "Gagal simpan fitur ke server" }
+                        }
+                    },
+                    markdownEnabled = markdownEnabled,
+                    onMarkdownEnabledChanged = { enabled ->
+                        markdownEnabled = enabled
+                        prefs.markdownEnabled = enabled
+                    },
                     onBrandingChanged = { newPreset, newTitle, newAvatar ->
                         launcherPreset = newPreset
                         brandTitle = newTitle
@@ -1375,127 +1607,46 @@ fun YunoMobileApp(
     }
 }
 
-private sealed class MsgSegment {
+internal sealed class MsgSegment {
     data class TextBlock(val content: String) : MsgSegment()
     data class CodeBlock(val lang: String, val code: String) : MsgSegment()
+    data class UiWidget(val widgetId: String, val title: String, val heightDp: Int) : MsgSegment()
 }
 
-private fun parseMessageSegments(raw: String): List<MsgSegment> {
+private val UI_WIDGET_MARKER_REGEX = Regex("\\[\\[(?:UI_WIDGET|YUNO_UI):(ui_[a-f0-9]+)\\|([^|\\]]*)\\|(\\d+)\\]\\]")
+
+private fun appendTextAndUiSegments(chunk: String, out: MutableList<MsgSegment>) {
+    var pos = 0
+    for (m in UI_WIDGET_MARKER_REGEX.findAll(chunk)) {
+        if (m.range.first > pos) {
+            out.add(MsgSegment.TextBlock(chunk.substring(pos, m.range.first)))
+        }
+        val widgetId = m.groupValues[1]
+        val title = m.groupValues[2].trim().ifBlank { "Widget" }
+        val heightDp = (m.groupValues[3].toIntOrNull() ?: 360).coerceIn(120, 1200)
+        out.add(MsgSegment.UiWidget(widgetId = widgetId, title = title, heightDp = heightDp))
+        pos = m.range.last + 1
+    }
+    if (pos < chunk.length) {
+        out.add(MsgSegment.TextBlock(chunk.substring(pos)))
+    }
+}
+
+internal fun parseMessageSegments(raw: String): List<MsgSegment> {
     val fenceRegex = Regex("```([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)```")
     val segments = mutableListOf<MsgSegment>()
     var idx = 0
     for (m in fenceRegex.findAll(raw)) {
         if (m.range.first > idx) {
-            segments.add(MsgSegment.TextBlock(raw.substring(idx, m.range.first)))
+            appendTextAndUiSegments(raw.substring(idx, m.range.first), segments)
         }
         segments.add(MsgSegment.CodeBlock(m.groupValues[1], m.groupValues[2].trimEnd()))
         idx = m.range.last + 1
     }
     if (idx < raw.length) {
-        segments.add(MsgSegment.TextBlock(raw.substring(idx)))
+        appendTextAndUiSegments(raw.substring(idx), segments)
     }
     return if (segments.isEmpty()) listOf(MsgSegment.TextBlock(raw)) else segments
-}
-
-private fun AnnotatedString.Builder.appendMarkdownLineOrRun(
-    text: String,
-    pal: YunoPalette,
-    depth: Int = 0,
-) {
-    if (depth > 4) {
-        append(text)
-        return
-    }
-    var i = 0
-    while (i < text.length) {
-        if (text[i] == '`') {
-            val end = text.indexOf('`', i + 1)
-            if (end > i + 1 && !text.substring(i + 1, end).contains('\n')) {
-                pushStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = pal.codeBg,
-                        color = pal.accent,
-                    )
-                )
-                append(text.substring(i + 1, end))
-                pop()
-                i = end + 1
-                continue
-            }
-        }
-        if (text.startsWith("***", i)) {
-            val end = text.indexOf("***", i + 3)
-            if (end > i + 3) {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic, color = pal.textPrimary))
-                appendMarkdownLineOrRun(text.substring(i + 3, end), pal, depth + 1)
-                pop()
-                i = end + 3
-                continue
-            }
-        }
-        if (text.startsWith("**", i)) {
-            val end = text.indexOf("**", i + 2)
-            if (end > i + 2) {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = pal.textPrimary))
-                appendMarkdownLineOrRun(text.substring(i + 2, end), pal, depth + 1)
-                pop()
-                i = end + 2
-                continue
-            }
-        }
-        if (text[i] == '*' && i + 1 < text.length && !text[i + 1].isWhitespace()) {
-            var end = i + 1
-            while (end < text.length) {
-                if (text[end] == '*' && text[end - 1] != '\\' && !text[end - 1].isWhitespace() && !text.startsWith("**", end)) {
-                    break
-                }
-                if (text[end] == '\n') {
-                    end = -1
-                    break
-                }
-                end++
-            }
-            if (end in (i + 1) until text.length) {
-                pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = pal.italicText))
-                appendMarkdownLineOrRun(text.substring(i + 1, end), pal, depth + 1)
-                pop()
-                i = end + 1
-                continue
-            }
-        }
-        if (text[i] == '_' && i + 1 < text.length && !text[i + 1].isWhitespace()) {
-            val boundaryBefore = i == 0 || !text[i - 1].isLetterOrDigit()
-            if (boundaryBefore) {
-                val end = text.indexOf('_', i + 1)
-                val boundaryAfter = end > i + 1 && !text[end - 1].isWhitespace() && (end + 1 == text.length || !text[end + 1].isLetterOrDigit())
-                if (boundaryAfter && !text.substring(i + 1, end).contains('\n')) {
-                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = pal.italicText))
-                    appendMarkdownLineOrRun(text.substring(i + 1, end), pal, depth + 1)
-                    pop()
-                    i = end + 1
-                    continue
-                }
-            }
-        }
-        append(text[i])
-        i++
-    }
-}
-
-private fun formatInlineMarkdown(text: String, pal: YunoPalette): AnnotatedString = buildAnnotatedString {
-    val lines = text.split('\n')
-    lines.forEachIndexed { idx, line ->
-        val headerMatch = Regex("^(#{1,3})\\s+(.+)$").matchEntire(line)
-        if (headerMatch != null) {
-            pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = pal.textPrimary, fontSize = 16.sp))
-            appendMarkdownLineOrRun(headerMatch.groupValues[2], pal)
-            pop()
-        } else {
-            appendMarkdownLineOrRun(line, pal)
-        }
-        if (idx < lines.lastIndex) append('\n')
-    }
 }
 
 @Composable
@@ -1504,6 +1655,12 @@ private fun ChatMessageItem(
     speakerLabel: String,
     presetKey: String,
     customAvatarPath: String,
+    markdownEnabled: Boolean = true,
+    widgetTheme: String = "dark",
+    serverUrl: String = "",
+    bearerToken: String = "",
+    isSending: Boolean = false,
+    onSendWidgetPrompt: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val pal = LocalYunoPalette.current
@@ -1560,12 +1717,24 @@ private fun ChatMessageItem(
                         is MsgSegment.TextBlock -> {
                             val clean = seg.content.trim()
                             if (clean.isNotEmpty()) {
-                                Text(
-                                    text = formatInlineMarkdown(clean, pal),
-                                    color = pal.textPrimary,
-                                    fontSize = 15.sp,
-                                    lineHeight = 22.5.sp,
-                                )
+                                if (markdownEnabled) {
+                                    YunoMarkdownContent(
+                                        text = clean,
+                                        pal = pal,
+                                        bodyFontSize = 15.sp,
+                                        bodyLineHeight = 22.5.sp,
+                                        textColor = pal.textPrimary,
+                                    )
+                                } else {
+                                    SelectionContainer {
+                                        Text(
+                                            text = clean,
+                                            color = pal.textPrimary,
+                                            fontSize = 15.sp,
+                                            lineHeight = 22.5.sp,
+                                        )
+                                    }
+                                }
                             }
                         }
                         is MsgSegment.CodeBlock -> {
@@ -1616,6 +1785,18 @@ private fun ChatMessageItem(
                                         .padding(12.dp),
                                 )
                             }
+                        }
+                        is MsgSegment.UiWidget -> {
+                            YunoSandboxWidgetCard(
+                                widgetId = seg.widgetId,
+                                title = seg.title,
+                                initialHeightDp = seg.heightDp,
+                                themeKey = widgetTheme,
+                                serverUrl = serverUrl,
+                                bearerToken = bearerToken,
+                                isSending = isSending,
+                                onSendWidgetPrompt = onSendWidgetPrompt,
+                            )
                         }
                     }
                 }
@@ -1668,6 +1849,13 @@ private fun ChatTab(
     onSend: () -> Unit,
     onOpenApprovals: () -> Unit,
     hasHiddenHistory: Boolean,
+    hasOlderHistory: Boolean = false,
+    isLoadingOlder: Boolean = false,
+    onLoadOlderHistory: () -> Unit = {},
+    markdownEnabled: Boolean = true,
+    widgetTheme: String = "dark",
+    serverUrl: String = "",
+    bearerToken: String = "",
     onClearChatDisplay: () -> Unit,
     onRestoreChatDisplay: () -> Unit,
 ) {
@@ -1675,10 +1863,14 @@ private fun ChatTab(
     var personaMenuOpen by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    var prevLastKey by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(messages.size, isSending, imeVisible) {
-        val total = messages.size + (if (isSending) 1 else 0)
-        if (total > 0) {
+    LaunchedEffect(messages.lastOrNull()?.id, messages.lastOrNull()?.text, isSending, imeVisible) {
+        val tailKey = "${messages.lastOrNull()?.id}|${messages.lastOrNull()?.text?.take(40)}|$isSending"
+        val shouldScroll = tailKey != prevLastKey || imeVisible
+        prevLastKey = tailKey
+        val total = (if (hasOlderHistory) 1 else 0) + messages.size + (if (isSending) 1 else 0)
+        if (shouldScroll && total > 0 && !isLoadingOlder) {
             listState.animateScrollToItem(total - 1)
         }
     }
@@ -1832,12 +2024,56 @@ private fun ChatTab(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                if (hasOlderHistory) {
+                    item(key = "load_older_header") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isLoadingOlder) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(pal.chipBg)
+                                        .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = pal.accent,
+                                    )
+                                    Text(
+                                        text = "Memuat pesan...",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pal.textSecondary,
+                                    )
+                                }
+                            } else {
+                                CompactPillChip(
+                                    label = "Muat pesan lebih lama",
+                                    textColor = pal.accent,
+                                    onClick = onLoadOlderHistory,
+                                )
+                            }
+                        }
+                    }
+                }
                 items(messages) { msg ->
                     ChatMessageItem(
                         msg = msg,
                         speakerLabel = state?.activePersonaName ?: brandTitle,
                         presetKey = presetKey,
                         customAvatarPath = customAvatarPath,
+                        markdownEnabled = markdownEnabled,
+                        widgetTheme = widgetTheme,
+                        serverUrl = serverUrl,
+                        bearerToken = bearerToken,
+                        isSending = isSending,
+                        onSendWidgetPrompt = { prompt -> onSendQuickPrompt(prompt) },
                     )
                 }
                 if (isSending) {
@@ -2324,6 +2560,16 @@ private fun FinanceAndAgendaTab(
     onToggleProactiveRule: (Int, Boolean) -> Unit,
     onTestProactiveRule: (Int) -> Unit,
     onDeleteProactiveRule: (Int) -> Unit,
+    clipboardEnabled: Boolean = true,
+    clipboardLimit: Int = 50,
+    clipboardItems: List<ClipboardSyncItem> = emptyList(),
+    onSendClipboard: (String) -> Unit = {},
+    onClearClipboard: () -> Unit = {},
+    automationsEnabled: Boolean = true,
+    automationRules: List<AutomationRuleItem> = emptyList(),
+    onCreateAutomation: (String, String, String, String, Boolean, List<String>, Int) -> Unit = { _, _, _, _, _, _, _ -> },
+    onToggleAutomation: (Int, Boolean) -> Unit = { _, _ -> },
+    onDeleteAutomation: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val pal = LocalYunoPalette.current
@@ -2394,15 +2640,16 @@ private fun FinanceAndAgendaTab(
     ) {
         // Segmented sub-navigation pills
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf(0 to "To-Do", 1 to "Pengingat", 2 to "Finance").forEach { (idx, label) ->
+            listOf(0 to "To-Do", 1 to "Pengingat", 2 to "Finance", 3 to "Vault").forEach { (idx, label) ->
                 SegmentedPillButton(
                     label = label,
                     selected = section == idx,
                     onClick = { section = idx },
-                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -2764,7 +3011,7 @@ private fun FinanceAndAgendaTab(
                     }
                 }
             }
-        } else {
+        } else if (section == 2) {
             Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -2912,6 +3159,266 @@ private fun FinanceAndAgendaTab(
                         }
                     }
                 }
+            }
+        } else if (section == 3) {
+            var clipInput by remember { mutableStateOf("") }
+            var showClearClipConfirm by remember { mutableStateOf(false) }
+            var showAutoDialog by remember { mutableStateOf(false) }
+            var autoName by remember { mutableStateOf("") }
+            var autoType by remember { mutableStateOf("phone_notif") }
+            var autoKw by remember { mutableStateOf("") }
+            var autoExtra by remember { mutableStateOf("") }
+            var autoAiSum by remember { mutableStateOf(false) }
+            var autoCooldown by remember { mutableStateOf("15") }
+
+            Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Clipboard Sync", fontWeight = FontWeight.Bold, color = pal.accent)
+                        if (clipboardItems.isNotEmpty()) {
+                            TextButton(onClick = { showClearClipConfirm = true }) {
+                                Text("Hapus Semua", fontSize = 11.sp, color = pal.dangerText)
+                            }
+                        }
+                    }
+                    if (!clipboardEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(pal.dangerBg, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Clipboard Sync sedang NONAKTIF di server. Aktifkan di Setup → Fitur.",
+                                fontSize = 11.5.sp,
+                                color = pal.dangerText,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Batas riwayat server: $clipboardLimit item • Auto-salin HP: ${if (prefs.autoClipboardSync) "ON" else "OFF"}",
+                            fontSize = 11.sp,
+                            color = pal.textSecondary,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = clipInput,
+                        onValueChange = { clipInput = it },
+                        label = { Text("Kirim teks ke clipboard...") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val t = clipInput.trim()
+                            if (t.isNotEmpty()) {
+                                onSendClipboard(t)
+                                clipInput = ""
+                            }
+                        },
+                        enabled = clipboardEnabled && clipInput.trim().isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Kirim ke Clipboard") }
+
+                    if (clipboardItems.isEmpty()) {
+                        Text(
+                            text = "Belum ada riwayat clipboard.",
+                            fontSize = 12.sp,
+                            color = pal.textSecondary,
+                        )
+                    } else {
+                        clipboardItems.take(10).forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(pal.cardAltBg, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${item.sourceDevice} • ${item.contentKind}", fontSize = 10.5.sp, color = pal.textSecondary)
+                                    Text(item.content, fontSize = 12.5.sp, color = pal.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = {
+                                    if (item.contentHash.isNotBlank()) {
+                                        prefs.lastSyncedClipboardHash = item.contentHash
+                                    }
+                                    copyToSystemClipboard(context, "MyPrivateBot Clipboard", item.content)
+                                }) { Text("Salin", fontSize = 11.sp, color = pal.accent) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showClearClipConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showClearClipConfirm = false },
+                    title = { Text("Hapus Semua Clipboard?") },
+                    text = { Text("Seluruh riwayat Clipboard Sync di server akan dihapus.") },
+                    confirmButton = {
+                        Button(onClick = {
+                            showClearClipConfirm = false
+                            onClearClipboard()
+                        }) { Text("Hapus") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearClipConfirm = false }) { Text("Batal") }
+                    },
+                )
+            }
+
+            Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Automations", fontWeight = FontWeight.Bold, color = pal.accent)
+                        OutlinedButton(onClick = { showAutoDialog = true }) { Text("+ Tambah", fontSize = 11.sp) }
+                    }
+                    if (!automationsEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(pal.dangerBg, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Automations Engine sedang NONAKTIF di server. Aktifkan di Setup → Fitur.",
+                                fontSize = 11.5.sp,
+                                color = pal.dangerText,
+                            )
+                        }
+                    }
+                    if (automationRules.isEmpty()) {
+                        Text(
+                            text = "Belum ada aturan automasi.",
+                            fontSize = 12.sp,
+                            color = pal.textSecondary,
+                        )
+                    } else {
+                        automationRules.forEach { r ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(pal.cardAltBg, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(r.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = pal.textPrimary)
+                                    Text(
+                                        "${r.eventType} • ${r.conditionSummary} • ${if (r.actionMode == "ai_summarize") "AI" else "Notify"} • ${r.cooldownMin}m",
+                                        fontSize = 11.sp,
+                                        color = pal.textSecondary,
+                                    )
+                                }
+                                Switch(checked = r.enabled, onCheckedChange = { checked -> onToggleAutomation(r.ruleId, checked) })
+                                TextButton(onClick = { onDeleteAutomation(r.ruleId) }) {
+                                    Text("Hapus", fontSize = 11.sp, color = pal.dangerText)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAutoDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAutoDialog = false },
+                    title = { Text("Tambah Aturan Automasi") },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = autoName,
+                                onValueChange = { autoName = it },
+                                label = { Text("Nama aturan") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                listOf(
+                                    "phone_notif" to "Notif HP",
+                                    "email_important" to "Email",
+                                    "desktop_battery" to "Baterai",
+                                ).forEach { (k, lbl) ->
+                                    FilterChip(selected = autoType == k, onClick = { autoType = k }, label = { Text(lbl, fontSize = 11.sp) })
+                                }
+                            }
+                            OutlinedTextField(
+                                value = autoKw,
+                                onValueChange = { autoKw = it },
+                                label = {
+                                    Text(if (autoType == "desktop_battery") "Threshold baterai % (mis. 20)" else "Keywords (pisahkan koma)")
+                                },
+                                keyboardOptions = if (autoType == "desktop_battery") KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (autoType != "desktop_battery") {
+                                OutlinedTextField(
+                                    value = autoExtra,
+                                    onValueChange = { autoExtra = it },
+                                    label = {
+                                        Text(if (autoType == "phone_notif") "Filter aplikasi (opsional)" else "Filter pengirim (opsional)")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = autoCooldown,
+                                onValueChange = { autoCooldown = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Cooldown (menit)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = !autoAiSum,
+                                    onClick = { autoAiSum = false },
+                                    label = { Text("notify", fontSize = 11.sp) },
+                                )
+                                FilterChip(
+                                    selected = autoAiSum,
+                                    onClick = { autoAiSum = true },
+                                    label = { Text("ai_summarize", fontSize = 11.sp) },
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (autoName.isNotBlank()) {
+                                    val cd = (autoCooldown.toIntOrNull() ?: 15).coerceIn(1, 1440)
+                                    onCreateAutomation(
+                                        autoName.trim(),
+                                        autoType,
+                                        autoKw.trim(),
+                                        autoExtra.trim(),
+                                        autoAiSum,
+                                        listOf("desktop", "mobile"),
+                                        cd,
+                                    )
+                                    autoName = ""
+                                    autoKw = ""
+                                    autoExtra = ""
+                                    autoCooldown = "15"
+                                    autoAiSum = false
+                                    showAutoDialog = false
+                                }
+                            },
+                            enabled = autoName.isNotBlank(),
+                        ) { Text("Simpan") }
+                    },
+                    dismissButton = { TextButton(onClick = { showAutoDialog = false }) { Text("Batal") } },
+                )
             }
         }
     }
@@ -3237,6 +3744,10 @@ private fun SettingsTab(
     onThemeModeChanged: (String) -> Unit,
     notifAccessGranted: Boolean,
     pushConfig: PushConfigData?,
+    featureSettings: FeatureSettings = FeatureSettings(),
+    onUpdateFeatureSettings: (FeatureSettings) -> Unit = {},
+    markdownEnabled: Boolean = true,
+    onMarkdownEnabledChanged: (Boolean) -> Unit = {},
     onBrandingChanged: (String, String, String) -> Unit,
     onWallpaperChanged: (String, Float, Float) -> Unit,
     onPaired: (String, String, MobileStateResponse) -> Unit,
@@ -3270,6 +3781,7 @@ private fun SettingsTab(
     var ringtoneTitle by remember { mutableStateOf(prefs.reminderRingtoneTitle) }
     var popupEnabled by remember { mutableStateOf(prefs.reminderPopupEnabled) }
     var voiceTts by remember { mutableStateOf(prefs.voiceTtsAutoSpeak) }
+    var autoClipSync by remember { mutableStateOf(prefs.autoClipboardSync) }
 
     val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val raw = result.contents?.trim().orEmpty()
@@ -3434,6 +3946,7 @@ private fun SettingsTab(
                 1 to "Koneksi",
                 2 to "Alarm & Push",
                 3 to "Notif & Suara",
+                4 to "Fitur",
             ).forEach { (idx, label) ->
                 SegmentedPillButton(
                     label = label,
@@ -4042,6 +4555,152 @@ private fun SettingsTab(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            4 -> {
+                // SECTION 4: PENGATURAN FITUR (SERVER + LOKAL)
+                Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Fitur Server (Tersinkron)", fontWeight = FontWeight.Bold, color = pal.accent)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Clipboard Sync", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Sinkronisasi riwayat teks antar perangkat", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = featureSettings.clipboardSyncEnabled,
+                                onCheckedChange = {
+                                    onUpdateFeatureSettings(featureSettings.copy(clipboardSyncEnabled = it))
+                                },
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Batas Riwayat Clipboard", fontSize = 12.sp, color = pal.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(20, 50, 100).forEach { lim ->
+                                    FilterChip(
+                                        selected = featureSettings.clipboardHistoryLimit == lim,
+                                        onClick = {
+                                            onUpdateFeatureSettings(featureSettings.copy(clipboardHistoryLimit = lim))
+                                        },
+                                        label = { Text("$lim", fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Automations Engine", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Jalankan aturan event otomatis di server", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = featureSettings.automationsEnabled,
+                                onCheckedChange = {
+                                    onUpdateFeatureSettings(featureSettings.copy(automationsEnabled = it))
+                                },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("UI Sandbox (Widget Interaktif)", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Render widget HTML sandbox di dalam chat", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = featureSettings.uiSandboxEnabled,
+                                onCheckedChange = {
+                                    onUpdateFeatureSettings(featureSettings.copy(uiSandboxEnabled = it))
+                                },
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Tema Widget", fontSize = 12.sp, color = pal.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("auto" to "Auto", "dark" to "Dark", "light" to "Light").forEach { (k, lbl) ->
+                                    FilterChip(
+                                        selected = featureSettings.uiSandboxDefaultTheme == k,
+                                        onClick = {
+                                            onUpdateFeatureSettings(featureSettings.copy(uiSandboxDefaultTheme = k))
+                                        },
+                                        label = { Text(lbl, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Izinkan Widget Kirim Pesan", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Widget boleh mengirim prompt ke chat saat disentuh", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = featureSettings.uiSandboxAllowSend,
+                                onCheckedChange = {
+                                    onUpdateFeatureSettings(featureSettings.copy(uiSandboxAllowSend = it))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Preferensi Perangkat (Lokal)", fontWeight = FontWeight.Bold, color = pal.accent)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Auto-salin Clipboard Masuk", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Salin otomatis teks baru dari perangkat lain ke HP", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = autoClipSync,
+                                onCheckedChange = {
+                                    autoClipSync = it
+                                    prefs.autoClipboardSync = it
+                                },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Render Markdown di Chat", fontSize = 14.sp, color = pal.textPrimary)
+                                Text("Tampilkan format heading, tabel, list & callout", fontSize = 11.sp, color = pal.textSecondary)
+                            }
+                            Switch(
+                                checked = markdownEnabled,
+                                onCheckedChange = { onMarkdownEnabledChanged(it) },
+                            )
                         }
                     }
                 }

@@ -2,6 +2,8 @@ package com.myprivatebot.mobile.sync
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -25,6 +27,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -168,8 +171,8 @@ class YunoPushService : Service() {
                 }
                 refreshWidgetState(baseUrl, token)
             }
-            "email_urgent", "finance_alert", "outbox", "system_health" -> {
-                if (body.isNotBlank() && PrefsStore(applicationContext).markOutboxShownIfNew(outboxId)) {
+            "email_urgent", "finance_alert", "outbox", "system_health", "automation" -> {
+                if (body.isNotBlank() && (outboxId <= 0 || PrefsStore(applicationContext).markOutboxShownIfNew(outboxId))) {
                     if (isPopup) {
                         YunoAlerts.showReminderNotification(applicationContext, rid, title, body)
                     } else {
@@ -177,6 +180,22 @@ class YunoPushService : Service() {
                     }
                 }
                 refreshWidgetState(baseUrl, token)
+            }
+            "clipboard_updated" -> {
+                val src = obj.optString("source_device", "")
+                val prefs = PrefsStore(applicationContext)
+                if (prefs.autoClipboardSync && src != "android") {
+                    runCatching {
+                        val latest = YunoApiClient.fetchClipboard(baseUrl, token, 1).firstOrNull()
+                        if (latest != null && latest.content.isNotBlank() && latest.contentHash != prefs.lastSyncedClipboardHash) {
+                            prefs.lastSyncedClipboardHash = latest.contentHash
+                            withContext(Dispatchers.Main) {
+                                val cm = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("MyPrivateBot Clipboard", latest.content))
+                            }
+                        }
+                    }
+                }
             }
             "state_changed" -> refreshWidgetState(baseUrl, token)
         }

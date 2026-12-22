@@ -18,9 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -180,18 +185,21 @@ private fun ReminderFlashCardScreen(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
     val scope = rememberCoroutineScope()
+    val maxCardHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).coerceAtLeast(320f).dp
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0x99060405))
-            .padding(horizontal = 22.dp),
+            .systemBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center,
     ) {
         // Flash SMS-style Rounded Rectangle Card with Blurred Wallpaper inside
         Box(
             modifier = Modifier
                 .widthIn(max = 420.dp)
+                .heightIn(max = maxCardHeight)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
                 .border(1.dp, Color(0x5506B6D4), RoundedCornerShape(26.dp))
@@ -222,7 +230,7 @@ private fun ReminderFlashCardScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     BrandAvatar(
                         presetKey = prefs.launcherPreset,
@@ -255,16 +263,26 @@ private fun ReminderFlashCardScreen(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
+                    TextButton(onClick = onDismiss) {
+                        Text("✕", color = Color(0xFF94A3B8), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(Color(0x5518222E), RoundedCornerShape(16.dp))
                         .border(1.dp, Color(0x2806B6D4), RoundedCornerShape(16.dp))
                         .padding(14.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (title.isNotBlank() && title != brandTitle) {
                             Text(
                                 text = title,
@@ -275,8 +293,8 @@ private fun ReminderFlashCardScreen(
                         }
                         Text(
                             text = body.ifBlank { title },
-                            fontSize = 17.sp,
-                            lineHeight = 23.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 22.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color(0xFFFFFFFF),
                         )

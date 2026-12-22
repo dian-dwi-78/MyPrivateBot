@@ -99,6 +99,20 @@
       align-self: flex-start; background: var(--panel-alt); border: 1px solid var(--border);
       border-bottom-left-radius: 4px;
     }
+    .msg.has-ui { max-width: 96%; width: min(740px, 96%); }
+    .ui-widget-wrap {
+      margin-top: 8px; border-radius: 12px; border: 1px solid rgba(6, 182, 212, 0.42);
+      background: var(--panel); overflow: hidden; box-shadow: 0 4px 14px rgba(6, 182, 212, 0.1);
+    }
+    .ui-widget-hdr {
+      display: flex; justify-content: space-between; align-items: center; padding: 6px 10px;
+      font-size: 0.74rem; font-weight: 600; color: var(--accent-hover);
+      background: var(--accent-soft); border-bottom: 1px solid rgba(6, 182, 212, 0.25);
+    }
+    html[data-theme="dark"] .ui-widget-hdr { color: #22d3ee; }
+    .ui-widget-frame { width: 100%; border: 0; display: block; background: transparent; }
+    #chat-messages { display: flex; flex-direction: column; gap: 12px; }
+    .load-older-bar { display: flex; justify-content: center; margin-bottom: 4px; }
     .msg-role { font-size: 0.72rem; color: var(--muted); margin-bottom: 4px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
     .code-wrap { margin: 8px 0; background: var(--code-bg); color: var(--code-text); border-radius: 10px; overflow: hidden; }
     .code-head {
@@ -132,6 +146,7 @@
         <select id="sel-model" class="hidden" title="Switch Gemini model"></select>
         <select id="sel-persona" class="hidden" title="Switch active persona"></select>
         <button id="btn-theme" type="button" title="Toggle Light / Dark mode">Dark</button>
+        <button id="btn-refresh-chat" type="button" class="hidden" title="Muat ulang riwayat chat">Refresh</button>
         <button id="btn-restore-chat" type="button" class="hidden" title="Tampilkan kembali riwayat tersembunyi">Pulihkan</button>
         <button id="btn-clear-chat" type="button" title="Bersihkan tampilan chat saja">Bersihkan</button>
         <a href="/" style="text-decoration: none;"><button type="button">Control Plane</button></a>
@@ -153,7 +168,12 @@
       <p id="login-err" style="color: var(--danger); margin-top: 10px; margin-bottom: 0;"></p>
     </div>
 
-    <div id="chat-scroll" class="hidden"></div>
+    <div id="chat-scroll" class="hidden">
+      <div class="load-older-bar">
+        <button id="btn-load-older" type="button" class="hidden" style="font-size: 0.78rem; padding: 5px 12px;">Muat pesan lebih lama</button>
+      </div>
+      <div id="chat-messages"></div>
+    </div>
 
     <footer id="composer" class="hidden">
       <textarea id="msg-input" rows="1" placeholder="Tulis pesan atau perintah (Enter kirim, Shift+Enter baris baru)..."></textarea>
@@ -167,6 +187,20 @@
     let activePersonaName = "Assistant";
     let pwaPersonaSlug = "assistant";
     let pwaLatestMsgId = 0;
+    let pwaOldestMsgId = 0;
+    let pwaHasOlder = false;
+    let pwaHideBefore = 0;
+    let pwaFeatureSettings = {
+      ui_sandbox_enabled: true,
+      ui_sandbox_default_theme: "auto",
+      ui_sandbox_allow_send: true,
+    };
+
+    function resolvePwaUiTheme() {
+      const pref = pwaFeatureSettings.ui_sandbox_default_theme || "auto";
+      if (pref === "dark" || pref === "light") return pref;
+      return (document.documentElement.getAttribute("data-theme") || "light") === "dark" ? "dark" : "light";
+    }
 
     function applyTheme(theme) {
       const t = theme === "dark" ? "dark" : "light";
@@ -192,17 +226,95 @@
       return data;
     }
 
-    function appendFormattedMessage(role, content, approvals = []) {
-      const box = document.getElementById("chat-scroll");
+    const pwaUiDocCache = new Map();
+    const pwaUiFrameRegistry = new Map();
+    let pwaUiSending = false;
+
+    window.addEventListener("message", (ev) => {
+      if (ev.origin !== "null" || !ev.source) return;
+      const entry = pwaUiFrameRegistry.get(ev.source);
+      if (!entry || !entry.iframe || !entry.iframe.isConnected) return;
+      const d = ev.data || {};
+      const type = String(d.type || "");
+      if ((type === "yuno:ui-resize" || type === "assistant:ui-resize") && typeof d.height === "number" && isFinite(d.height)) {
+        const h = Math.max(120, Math.min(Math.ceil(d.height), 1400));
+        entry.iframe.style.height = h + "px";
+      } else if ((type === "yuno:ui-send" || type === "assistant:ui-send") && typeof d.text === "string") {
+        if (!entry.allowSend || !pwaFeatureSettings.ui_sandbox_allow_send) return;
+        const txt = d.text.trim();
+        if (!txt || txt.length > 16384 || pwaUiSending) return;
+        pwaUiSending = true;
+        Promise.resolve(submitPwaChatText(txt)).finally(() => { pwaUiSending = false; });
+      } else if ((type === "yuno:ui-link" || type === "assistant:ui-link") && typeof d.url === "string") {
+        try {
+          const u = new URL(d.url);
+          if (u.protocol === "http:" || u.protocol === "https:") {
+            window.open(u.href, "_blank", "noopener,noreferrer");
+          }
+        } catch (_) {}
+      }
+    });
+
+    function createPwaUiWidgetCard(widgetId, title, initHeight) {
       const wrap = document.createElement("div");
-      wrap.className = "msg " + (role === "user" ? "user" : "bot");
+      wrap.className = "ui-widget-wrap";
+      const hdr = document.createElement("div");
+      hdr.className = "ui-widget-hdr";
+      const lbl = document.createElement("span");
+      lbl.textContent = `Widget: ${title || "Widget Interaktif"}`;
+      const badge = document.createElement("span");
+      badge.textContent = "Sandbox";
+      hdr.append(lbl, badge);
 
-      const roleEl = document.createElement("div");
-      roleEl.className = "msg-role";
-      roleEl.textContent = role === "user" ? "You" : activePersonaName;
-      wrap.appendChild(roleEl);
+      const stateTxt = document.createElement("div");
+      stateTxt.style.padding = "10px 12px";
+      stateTxt.style.fontSize = "0.78rem";
+      stateTxt.style.color = "var(--muted)";
 
-      const text = String(content || "");
+      if (!pwaFeatureSettings.ui_sandbox_enabled) {
+        stateTxt.textContent = "UI Sandbox sedang dinonaktifkan di Pengaturan Fitur.";
+        wrap.append(hdr, stateTxt);
+        return wrap;
+      }
+
+      const iframe = document.createElement("iframe");
+      iframe.className = "ui-widget-frame";
+      iframe.setAttribute("sandbox", "allow-scripts");
+      iframe.setAttribute("referrerpolicy", "no-referrer");
+      iframe.style.height = Math.max(120, Math.min(Number(initHeight) || 360, 1400)) + "px";
+
+      stateTxt.textContent = "Memuat widget interaktif...";
+      wrap.append(hdr, stateTxt, iframe);
+
+      const theme = resolvePwaUiTheme();
+      const cacheKey = `${widgetId}:${theme}`;
+      const loadDoc = pwaUiDocCache.has(cacheKey)
+        ? Promise.resolve(pwaUiDocCache.get(cacheKey))
+        : api(`/ui/${encodeURIComponent(widgetId)}/document?theme=${encodeURIComponent(theme)}`).then(doc => {
+            pwaUiDocCache.set(cacheKey, doc);
+            return doc;
+          });
+
+      loadDoc.then(doc => {
+        stateTxt.remove();
+        const allowSend = doc.allow_send !== false && pwaFeatureSettings.ui_sandbox_allow_send !== false;
+        iframe.onload = () => {
+          if (iframe.contentWindow) {
+            pwaUiFrameRegistry.set(iframe.contentWindow, { iframe, widgetId, allowSend });
+          }
+        };
+        if (doc.height && Number(doc.height) > 0) {
+          iframe.style.height = Math.max(120, Math.min(Number(doc.height), 1400)) + "px";
+        }
+        iframe.srcdoc = doc.srcdoc || "";
+      }).catch(err => {
+        stateTxt.textContent = "Widget tidak tersedia: " + (err?.message || "gagal memuat");
+      });
+      return wrap;
+    }
+
+    function appendCodeFencedSegment(container, segment) {
+      const text = String(segment || "");
       const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
       let lastIdx = 0;
       let match;
@@ -210,7 +322,7 @@
         if (match.index > lastIdx) {
           const span = document.createElement("span");
           span.textContent = text.slice(lastIdx, match.index);
-          wrap.appendChild(span);
+          container.appendChild(span);
         }
         const cw = document.createElement("div");
         cw.className = "code-wrap";
@@ -234,13 +346,58 @@
         pre.textContent = codeText;
         cw.appendChild(ch);
         cw.appendChild(pre);
-        wrap.appendChild(cw);
+        container.appendChild(cw);
         lastIdx = fenceRe.lastIndex;
       }
       if (lastIdx < text.length) {
         const tail = document.createElement("span");
         tail.textContent = text.slice(lastIdx);
-        wrap.appendChild(tail);
+        container.appendChild(tail);
+      }
+    }
+
+    function buildFormattedMessageElement(role, content, approvals = []) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg " + (role === "user" ? "user" : "bot");
+
+      const roleEl = document.createElement("div");
+      roleEl.className = "msg-role";
+      roleEl.textContent = role === "user" ? "You" : activePersonaName;
+      wrap.appendChild(roleEl);
+
+      const text = String(content || "");
+      if (role === "user") {
+        const span = document.createElement("span");
+        span.textContent = text;
+        wrap.appendChild(span);
+      } else {
+        const markerRe = /\[\[(?:UI_WIDGET|YUNO_UI):(ui_[a-f0-9]+)\|([^|\]]*)\|(\d+)\]\]/g;
+        let last = 0;
+        let hasUi = false;
+        let m;
+        while ((m = markerRe.exec(text)) !== null) {
+          hasUi = true;
+          if (m.index > last) {
+            const chunk = text.slice(last, m.index).trim();
+            if (chunk) appendCodeFencedSegment(wrap, chunk);
+          }
+          wrap.appendChild(createPwaUiWidgetCard(m[1], m[2], Number(m[3])));
+          last = m.index + m[0].length;
+        }
+        if (hasUi) {
+          wrap.classList.add("has-ui");
+          if (last < text.length) {
+            const tail = text.slice(last).trim();
+            if (tail) {
+              const tailDiv = document.createElement("div");
+              tailDiv.style.marginTop = "8px";
+              appendCodeFencedSegment(tailDiv, tail);
+              wrap.appendChild(tailDiv);
+            }
+          }
+        } else {
+          appendCodeFencedSegment(wrap, text);
+        }
       }
 
       if (Array.isArray(approvals) && approvals.length > 0) {
@@ -289,22 +446,67 @@
         });
       }
 
-      box.appendChild(wrap);
-      box.scrollTop = box.scrollHeight;
       return wrap;
     }
 
+    function appendFormattedMessage(role, content, approvals = []) {
+      const scrollBox = document.getElementById("chat-scroll");
+      const msgBox = document.getElementById("chat-messages");
+      const wrap = buildFormattedMessageElement(role, content, approvals);
+      msgBox.appendChild(wrap);
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+      return wrap;
+    }
+
+    async function loadOlderPwaChat() {
+      const scrollBox = document.getElementById("chat-scroll");
+      const msgBox = document.getElementById("chat-messages");
+      const btn = document.getElementById("btn-load-older");
+      if (!scrollBox || !msgBox || !pwaHasOlder || pwaOldestMsgId <= 0) return;
+      if (btn) { btn.disabled = true; btn.textContent = "Memuat..."; }
+      try {
+        const d = await api(`/chat/history?limit=35&before_id=${pwaOldestMsgId}`);
+        pwaHasOlder = Boolean(d.has_older);
+        if (d.oldest_msg_id && Number(d.oldest_msg_id) > 0) {
+          pwaOldestMsgId = Number(d.oldest_msg_id);
+        }
+        const visible = (d.messages || []).filter(m => !m.id || Number(m.id) > pwaHideBefore);
+        const prevHeight = scrollBox.scrollHeight;
+        const prevScroll = scrollBox.scrollTop;
+        const frag = document.createDocumentFragment();
+        visible.forEach(m => frag.appendChild(buildFormattedMessageElement(m.role === "user" ? "user" : "assistant", m.content)));
+        msgBox.prepend(frag);
+        scrollBox.scrollTop = scrollBox.scrollHeight - prevHeight + prevScroll;
+        if (btn) btn.classList.toggle("hidden", !pwaHasOlder || visible.length === 0);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Muat pesan lebih lama"; }
+      }
+    }
+
+    document.getElementById("btn-load-older").onclick = loadOlderPwaChat;
+    document.getElementById("btn-refresh-chat").onclick = () => loadChatContext();
+
     async function loadChatContext() {
-      const [hist, per, models] = await Promise.all([
-        api("/chat/history?limit=40"),
+      const [hist, per, models, feats] = await Promise.all([
+        api("/chat/history?limit=35"),
         api("/personas"),
         api("/models"),
+        api("/features").catch(() => null),
       ]);
+      if (feats) {
+        pwaFeatureSettings = {
+          ui_sandbox_enabled: feats.ui_sandbox_enabled !== false,
+          ui_sandbox_default_theme: ["auto", "dark", "light"].includes(feats.ui_sandbox_default_theme) ? feats.ui_sandbox_default_theme : "auto",
+          ui_sandbox_allow_send: feats.ui_sandbox_allow_send !== false,
+        };
+      }
       botName = hist.bot_name || botName;
       activePersonaName = hist.active_persona?.display_name || botName;
       pwaPersonaSlug = hist.active_persona?.slug || "assistant";
       const latestId = Number(hist.latest_msg_id || 0);
       if (latestId > pwaLatestMsgId) pwaLatestMsgId = latestId;
+      pwaOldestMsgId = Number(hist.oldest_msg_id || 0);
+      pwaHasOlder = Boolean(hist.has_older);
       document.title = `${botName} — Focus Chat`;
       document.getElementById("hdr-title").textContent = `${botName} — ${activePersonaName}`;
 
@@ -328,8 +530,8 @@
         sel.appendChild(opt);
       });
 
-      const box = document.getElementById("chat-scroll");
-      box.replaceChildren();
+      const msgBox = document.getElementById("chat-messages");
+      msgBox.replaceChildren();
       let hideBefore = Number(localStorage.getItem("mpb_web_chat_hide_" + pwaPersonaSlug) || "0");
       try {
         const wmRes = await api("/chat/clear-watermark");
@@ -339,9 +541,15 @@
           : 0;
         localStorage.setItem("mpb_web_chat_hide_" + pwaPersonaSlug, String(hideBefore));
       } catch (_) {}
+      pwaHideBefore = hideBefore;
       const restoreBtn = document.getElementById("btn-restore-chat");
       if (restoreBtn) restoreBtn.classList.toggle("hidden", hideBefore <= 0);
       const msgs = (hist.messages || []).filter(m => !m.id || Number(m.id) > hideBefore);
+      const olderBtn = document.getElementById("btn-load-older");
+      if (olderBtn) {
+        const showOlder = pwaHasOlder && (msgs.length === 0 || !msgs[0].id || Number(msgs[0].id) > hideBefore);
+        olderBtn.classList.toggle("hidden", !showOlder);
+      }
       if (msgs.length === 0) {
         appendFormattedMessage("assistant", `Halo! ${activePersonaName} siap membantu.`);
       } else {
@@ -365,8 +573,9 @@
           await api("/chat/clear-watermark", "POST", { persona_slug: pwaPersonaSlug, clear_before_id: pwaLatestMsgId });
         } catch (_) {}
       }
-      const box = document.getElementById("chat-scroll");
-      box.replaceChildren();
+      document.getElementById("chat-messages").replaceChildren();
+      const olderBtn = document.getElementById("btn-load-older");
+      if (olderBtn) olderBtn.classList.add("hidden");
       const restoreBtn = document.getElementById("btn-restore-chat");
       if (restoreBtn && pwaLatestMsgId > 0) restoreBtn.classList.remove("hidden");
       appendFormattedMessage("assistant", `Tampilan dibersihkan. ${activePersonaName} siap membantu.`);
@@ -378,6 +587,7 @@
       document.getElementById("composer").classList.toggle("hidden", !ok);
       document.getElementById("sel-persona").classList.toggle("hidden", !ok);
       document.getElementById("sel-model").classList.toggle("hidden", !ok);
+      document.getElementById("btn-refresh-chat").classList.toggle("hidden", !ok);
       if (ok) {
         await loadChatContext();
         document.getElementById("msg-input").focus();
@@ -385,8 +595,9 @@
     }
 
     function appendPwaMediaCard(card) {
-      const box = document.getElementById("chat-scroll");
-      if (!box || !card) return;
+      const scrollBox = document.getElementById("chat-scroll");
+      const msgBox = document.getElementById("chat-messages");
+      if (!scrollBox || !msgBox || !card) return;
       const wrap = document.createElement("div");
       wrap.className = "msg bot";
       const roleEl = document.createElement("div");
@@ -454,8 +665,33 @@
         });
       }
       wrap.append(roleEl, title, meta, row, st);
-      box.appendChild(wrap);
-      box.scrollTop = box.scrollHeight;
+      msgBox.appendChild(wrap);
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    }
+
+    async function submitPwaChatText(text) {
+      const btn = document.getElementById("btn-send");
+      const input = document.getElementById("msg-input");
+      const clean = String(text || "").trim();
+      if (!clean || btn.disabled) return;
+      appendFormattedMessage("user", clean);
+      btn.disabled = true;
+      const pending = appendFormattedMessage("assistant", "Memproses...");
+      try {
+        const res = await api("/chat", "POST", { text: clean });
+        pending.remove();
+        if (res.media_card) appendPwaMediaCard(res.media_card);
+        else appendFormattedMessage("assistant", res.text || "(Kosong)", res.approval_requests || []);
+        if (res.mode === "COMMAND" && (clean.toLowerCase().includes("persona") || clean.toLowerCase().includes("model"))) {
+          await loadChatContext();
+        }
+      } catch (e) {
+        pending.remove();
+        appendFormattedMessage("assistant", `Error: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        if (input) input.focus();
+      }
     }
 
     async function sendChat() {
@@ -465,24 +701,7 @@
       if (!text || btn.disabled) return;
       input.value = "";
       input.style.height = "42px";
-      appendFormattedMessage("user", text);
-      btn.disabled = true;
-      const pending = appendFormattedMessage("assistant", "Memproses...");
-      try {
-        const res = await api("/chat", "POST", { text });
-        pending.remove();
-        if (res.media_card) appendPwaMediaCard(res.media_card);
-        else appendFormattedMessage("assistant", res.text || "(Kosong)", res.approval_requests || []);
-        if (res.mode === "COMMAND" && (text.toLowerCase().includes("persona") || text.toLowerCase().includes("model"))) {
-          await loadChatContext();
-        }
-      } catch (e) {
-        pending.remove();
-        appendFormattedMessage("assistant", `Error: ${e.message}`);
-      } finally {
-        btn.disabled = false;
-        input.focus();
-      }
+      await submitPwaChatText(text);
     }
 
     document.getElementById("sel-persona").addEventListener("change", async (ev) => {

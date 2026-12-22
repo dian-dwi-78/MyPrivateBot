@@ -38,6 +38,8 @@ data class LocalChatMsg(
     val role: String,
     val text: String,
     val id: Long = 0L,
+    val hasFullPayload: Boolean = false,
+    val fullChars: Int = 0,
 )
 
 class PrefsStore(context: Context) {
@@ -141,6 +143,18 @@ class PrefsStore(context: Context) {
     var reminderPopupEnabled: Boolean
         get() = prefs.getBoolean("reminder_popup_enabled", true)
         set(value) = prefs.edit().putBoolean("reminder_popup_enabled", value).apply()
+
+    var autoClipboardSync: Boolean
+        get() = prefs.getBoolean("auto_clipboard_sync", true)
+        set(value) = prefs.edit().putBoolean("auto_clipboard_sync", value).apply()
+
+    var lastSyncedClipboardHash: String
+        get() = prefs.getString("last_synced_clipboard_hash", "").orEmpty()
+        set(value) = prefs.edit().putString("last_synced_clipboard_hash", value.trim()).apply()
+
+    var markdownEnabled: Boolean
+        get() = prefs.getBoolean("markdown_enabled", true)
+        set(value) = prefs.edit().putBoolean("markdown_enabled", value).apply()
 
     var themeMode: String
         get() = prefs.getString("theme_mode", "light").orEmpty().ifBlank { "light" }
@@ -375,6 +389,8 @@ class PrefsStore(context: Context) {
                             role = o.optString("role", "model"),
                             text = o.optString("text", ""),
                             id = o.optLong("id", 0L),
+                            hasFullPayload = o.optBoolean("has_full_payload", false),
+                            fullChars = o.optInt("full_chars", 0),
                         )
                     )
                 }
@@ -388,7 +404,14 @@ class PrefsStore(context: Context) {
         val trimmed = messages.takeLast(50)
         val arr = JSONArray()
         trimmed.forEach {
-            arr.put(JSONObject().put("role", it.role).put("text", it.text).put("id", it.id))
+            arr.put(
+                JSONObject()
+                    .put("role", it.role)
+                    .put("text", it.text)
+                    .put("id", it.id)
+                    .put("has_full_payload", it.hasFullPayload)
+                    .put("full_chars", it.fullChars)
+            )
         }
         prefs.edit().putString("chat_history_json", arr.toString()).apply()
     }

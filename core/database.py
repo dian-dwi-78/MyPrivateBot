@@ -842,6 +842,106 @@ async def init_db():
             if (await cur_act.fetchone())["c"] == 0:
                 await conn.execute("UPDATE personas SET is_active=1 WHERE slug='assistant'")
 
+        # Universal Clipboard Sync
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS clipboard_items (
+                item_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                global_owner_id TEXT NOT NULL DEFAULT 'owner',
+                content         TEXT NOT NULL,
+                content_hash    TEXT NOT NULL,
+                source_device   TEXT NOT NULL,
+                content_kind    TEXT NOT NULL DEFAULT 'text',
+                created_at      TEXT NOT NULL
+            )
+        ''')
+        await conn.execute('''
+            CREATE INDEX IF NOT EXISTS idx_clipboard_owner_id
+            ON clipboard_items(global_owner_id, item_id DESC)
+        ''')
+
+        # Event-Driven Automation Rules
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS automation_rules (
+                rule_id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                global_owner_id       TEXT NOT NULL DEFAULT 'owner',
+                name                  TEXT NOT NULL,
+                event_type            TEXT NOT NULL CHECK(event_type IN ('phone_notif','email_important','desktop_battery')),
+                condition_json        TEXT NOT NULL DEFAULT '{}',
+                action_mode           TEXT NOT NULL DEFAULT 'notify' CHECK(action_mode IN ('notify','ai_summarize')),
+                delivery_targets_json TEXT NOT NULL DEFAULT '["desktop","mobile"]',
+                cooldown_min          INTEGER NOT NULL DEFAULT 15,
+                enabled               INTEGER NOT NULL DEFAULT 1,
+                last_triggered_at     TEXT,
+                created_at            TEXT NOT NULL
+            )
+        ''')
+        async with conn.execute(
+            "SELECT COUNT(*) FROM automation_rules WHERE global_owner_id=?",
+            (GLOBAL_OWNER_ID,),
+        ) as cur_auto:
+            auto_cnt = await cur_auto.fetchone()
+        if not auto_cnt or int(auto_cnt[0]) == 0:
+            await conn.executemany('''
+                INSERT INTO automation_rules (
+                    global_owner_id, name, event_type, condition_json, action_mode,
+                    delivery_targets_json, cooldown_min, enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', [
+                (
+                    GLOBAL_OWNER_ID,
+                    "Notifikasi HP Prioritas (Keyword)",
+                    "phone_notif",
+                    json.dumps({"keywords": "urgent,deadline,transfer,tagihan,revisi,penting", "apps": ""}, ensure_ascii=False),
+                    "ai_summarize",
+                    json.dumps(["desktop", "telegram"]),
+                    5,
+                    1,
+                    now,
+                ),
+                (
+                    GLOBAL_OWNER_ID,
+                    "Baterai Perangkat Rendah (< 20%)",
+                    "desktop_battery",
+                    json.dumps({"max_pct": 20, "discharging_only": True}, ensure_ascii=False),
+                    "notify",
+                    json.dumps(["desktop"]),
+                    20,
+                    1,
+                    now,
+                ),
+                (
+                    GLOBAL_OWNER_ID,
+                    "Email Penting Masuk (Keyword)",
+                    "email_important",
+                    json.dumps({"keywords": "urgent,invoice,deadline,tagihan,interview,hr", "senders": ""}, ensure_ascii=False),
+                    "notify",
+                    json.dumps(["desktop", "mobile"]),
+                    15,
+                    1,
+                    now,
+                ),
+            ])
+
+        # Interactive UI Widgets Sidecar (<ui-widget>)
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS ui_widgets (
+                widget_id       TEXT PRIMARY KEY,
+                message_id      INTEGER,
+                global_owner_id TEXT NOT NULL DEFAULT 'owner',
+                persona_slug    TEXT NOT NULL DEFAULT 'assistant',
+                title           TEXT NOT NULL,
+                height          INTEGER NOT NULL DEFAULT 360,
+                html_content    TEXT NOT NULL,
+                content_bytes   INTEGER NOT NULL,
+                created_at      TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            )
+        ''')
+        await conn.execute('''
+            CREATE INDEX IF NOT EXISTS idx_ui_widgets_msg
+            ON ui_widgets(message_id)
+        ''')
+
         await conn.commit()
     finally:
         await conn.close()
@@ -1437,23 +1537,31 @@ async def load_owner_history_with_ids(
     limit: int = 10,
     persona_slug: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    watermark = 0
+    if persona_slug:
+        clean_slug = persona_slug.strip().lower()
+        wms = await get_chat_clear_watermarks()
+        watermark = int(wms.get(clean_slug, 0) or 0)
+    else:
+        clean_slug = None
+
+    where_parts = ["global_owner_id=?"]
+    params: List[Any] = [global_owner_id]
+    if clean_slug:
+        where_parts.append("persona_slug=?")
+        params.append(clean_slug)
+    if watermark > 0:
+        where_parts.append("id > ?")
+        params.append(watermark)
+    params.append(limit)
+
+    query = f'''
+        SELECT id, role, content, timestamp FROM messages
+        WHERE {" AND ".join(where_parts)}
+        ORDER BY id DESC LIMIT ?
+    '''
     conn = await get_db()
     try:
-        if persona_slug:
-            clean_slug = persona_slug.strip().lower()
-            query = '''
-                SELECT id, role, content, timestamp FROM messages
-                WHERE global_owner_id=? AND persona_slug=?
-                ORDER BY id DESC LIMIT ?
-            '''
-            params = (global_owner_id, clean_slug, limit)
-        else:
-            query = '''
-                SELECT id, role, content, timestamp FROM messages
-                WHERE global_owner_id=?
-                ORDER BY id DESC LIMIT ?
-            '''
-            params = (global_owner_id, limit)
         async with conn.execute(query, params) as cursor:
             rows = await cursor.fetchall()
             return [
@@ -1464,13 +1572,75 @@ async def load_owner_history_with_ids(
         await conn.close()
 
 
+async def load_owner_history_window(
+    global_owner_id: str,
+    limit: int = 40,
+    persona_slug: Optional[str] = None,
+    before_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Load windowed chat history with cursor pagination (before_id) and clear watermark."""
+    lim = max(1, min(int(limit), 100))
+    where_parts = ["global_owner_id=?"]
+    params: List[Any] = [global_owner_id]
+    if persona_slug:
+        clean_slug = persona_slug.strip().lower()
+        where_parts.append("persona_slug=?")
+        params.append(clean_slug)
+        wms = await get_chat_clear_watermarks()
+        watermark = int(wms.get(clean_slug, 0) or 0)
+        if watermark > 0:
+            where_parts.append("id > ?")
+            params.append(watermark)
+    if before_id is not None and int(before_id) > 0:
+        where_parts.append("id < ?")
+        params.append(int(before_id))
+
+    query = f'''
+        SELECT id, role, content, source_trust, timestamp
+        FROM messages
+        WHERE {" AND ".join(where_parts)}
+        ORDER BY id DESC
+        LIMIT ?
+    '''
+    conn = await get_db()
+    try:
+        async with conn.execute(query, (*params, lim + 1)) as cursor:
+            fetched = await cursor.fetchall()
+    finally:
+        await conn.close()
+
+    has_older = len(fetched) > lim
+    slice_rows = list(reversed(fetched[:lim]))
+    items: List[Dict[str, Any]] = [
+        {
+            "id": int(r["id"]),
+            "role": r["role"],
+            "content": r["content"],
+            "source_trust": r["source_trust"],
+            "created_at": r["timestamp"],
+            "has_full_payload": False,
+            "full_chars": 0,
+        }
+        for r in slice_rows
+    ]
+    oldest_id = min((it["id"] for it in items), default=0)
+    latest_id = max((it["id"] for it in items), default=0)
+    return {
+        "messages": items,
+        "has_older": has_older,
+        "oldest_msg_id": oldest_id,
+        "latest_msg_id": latest_id,
+    }
+
+
 async def load_owner_history(
     global_owner_id: str,
     limit: int = 10,
     persona_slug: Optional[str] = None,
 ) -> List[Tuple[str, str]]:
+    from core.ui_sandbox import replace_ui_markers_for_llm_history
     rows = await load_owner_history_with_ids(global_owner_id, limit=limit, persona_slug=persona_slug)
-    return [(r["role"], r["content"]) for r in rows]
+    return [(r["role"], replace_ui_markers_for_llm_history(r["content"])) for r in rows]
 
 
 async def fetch_unsummarized_owner_messages(
@@ -4140,3 +4310,385 @@ async def set_chat_clear_watermark(persona_slug: str, clear_before_id: int) -> D
         cur[slug] = val
     await set_state("chat_clear_watermarks", json.dumps(cur, ensure_ascii=False))
     return cur
+
+
+# ==========================================
+# FEATURE SETTINGS (bot_state backed)
+# ==========================================
+FEATURE_SETTINGS_DEFAULTS: Dict[str, Any] = {
+    "clipboard_sync_enabled": True,
+    "clipboard_history_limit": 50,
+    "automations_enabled": True,
+    "ui_sandbox_enabled": True,
+    "ui_sandbox_default_theme": "auto",
+    "ui_sandbox_allow_send": True,
+}
+_VALID_UI_THEMES = ("auto", "dark", "light")
+
+
+def _parse_bool_state(raw: Optional[str], default: bool) -> bool:
+    if raw is None or str(raw).strip() == "":
+        return default
+    val = str(raw).strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _clamp_clipboard_limit(val: Any, default: int = 50) -> int:
+    try:
+        n = int(val)
+    except Exception:
+        n = default
+    return max(10, min(n, 100))
+
+
+async def get_feature_settings() -> Dict[str, Any]:
+    clip_en = await get_state("clipboard_sync_enabled", "1")
+    clip_lim = await get_state("clipboard_history_limit", "50")
+    auto_en = await get_state("automations_enabled", "1")
+    ui_en = await get_state("ui_sandbox_enabled", "1")
+    ui_theme = (await get_state("ui_sandbox_default_theme", "auto") or "auto").strip().lower()
+    if ui_theme not in _VALID_UI_THEMES:
+        ui_theme = "auto"
+    ui_send = await get_state("ui_sandbox_allow_send", "1")
+    return {
+        "clipboard_sync_enabled": _parse_bool_state(clip_en, True),
+        "clipboard_history_limit": _clamp_clipboard_limit(clip_lim, 50),
+        "automations_enabled": _parse_bool_state(auto_en, True),
+        "ui_sandbox_enabled": _parse_bool_state(ui_en, True),
+        "ui_sandbox_default_theme": ui_theme,
+        "ui_sandbox_allow_send": _parse_bool_state(ui_send, True),
+    }
+
+
+async def update_feature_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(patch, dict):
+        raise ValueError("Patch feature settings harus berupa dict.")
+    for bool_key in (
+        "clipboard_sync_enabled",
+        "automations_enabled",
+        "ui_sandbox_enabled",
+        "ui_sandbox_allow_send",
+    ):
+        if bool_key in patch and patch[bool_key] is not None:
+            await set_state(bool_key, "1" if bool(patch[bool_key]) else "0")
+
+    if "clipboard_history_limit" in patch and patch["clipboard_history_limit"] is not None:
+        clamped = _clamp_clipboard_limit(patch["clipboard_history_limit"], 50)
+        await set_state("clipboard_history_limit", str(clamped))
+
+    if "ui_sandbox_default_theme" in patch and patch["ui_sandbox_default_theme"] is not None:
+        theme = str(patch["ui_sandbox_default_theme"]).strip().lower()
+        if theme not in _VALID_UI_THEMES:
+            raise ValueError("ui_sandbox_default_theme harus 'auto', 'dark', atau 'light'.")
+        await set_state("ui_sandbox_default_theme", theme)
+
+    return await get_feature_settings()
+
+
+# ==========================================
+# UNIVERSAL CLIPBOARD SYNC
+# ==========================================
+def is_sensitive_clipboard_text(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return True
+    if "-----BEGIN" in s and "PRIVATE KEY-----" in s:
+        return True
+    if re.fullmatch(r"\d{4,8}", s):
+        return True
+    if re.search(r"\b(otp|pin|cvv|password|passcode|token|secret)\b.{0,20}[:=]\s*\S+", s, re.I):
+        return True
+    if re.search(r"\b\d{13,19}\b", s) and re.search(r"\b(visa|mastercard|cvv|exp)\b", s, re.I):
+        return True
+    return False
+
+
+async def save_clipboard_item(
+    content: str,
+    source_device: str = "web",
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> Dict[str, Any]:
+    clean = str(content or "").strip()
+    if not clean:
+        raise ValueError("Clipboard kosong.")
+    if len(clean) > 12000:
+        clean = clean[:12000]
+    if is_sensitive_clipboard_text(clean):
+        raise ValueError("Konten clipboard terdeteksi sensitif (OTP/PIN/key/password) dan dilewati.")
+
+    feats = await get_feature_settings()
+    max_keep = _clamp_clipboard_limit(feats.get("clipboard_history_limit", 50), 50)
+
+    c_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    src = (source_device or "unknown").strip()[:60] or "unknown"
+    kind = (
+        "url"
+        if re.match(r"^https?://\S+$", clean)
+        else (
+            "code"
+            if ("\n" in clean and any(k in clean for k in ("{", "def ", "import ", "SELECT ")))
+            else "text"
+        )
+    )
+    now = utc_now_str()
+
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            "SELECT * FROM clipboard_items WHERE global_owner_id=? ORDER BY item_id DESC LIMIT 1",
+            (global_owner_id,),
+        ) as cur:
+            latest = await cur.fetchone()
+        if latest and latest["content_hash"] == c_hash:
+            d = dict(latest)
+            d["deduplicated"] = True
+            return d
+
+        cur = await conn.execute(
+            '''
+            INSERT INTO clipboard_items (global_owner_id, content, content_hash, source_device, content_kind, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ''',
+            (global_owner_id, clean, c_hash, src, kind, now),
+        )
+        iid = int(cur.lastrowid)
+        await conn.execute(
+            '''
+            DELETE FROM clipboard_items
+            WHERE global_owner_id=? AND item_id NOT IN (
+                SELECT item_id FROM clipboard_items WHERE global_owner_id=? ORDER BY item_id DESC LIMIT ?
+            )
+            ''',
+            (global_owner_id, global_owner_id, max_keep),
+        )
+        await conn.commit()
+        async with conn.execute("SELECT * FROM clipboard_items WHERE item_id=?", (iid,)) as rcur:
+            res = dict(await rcur.fetchone())
+    finally:
+        await conn.close()
+    res["deduplicated"] = False
+    return res
+
+
+async def list_clipboard_items(limit: int = 20, global_owner_id: str = GLOBAL_OWNER_ID) -> List[Dict[str, Any]]:
+    feats = await get_feature_settings()
+    max_keep = _clamp_clipboard_limit(feats.get("clipboard_history_limit", 50), 50)
+    lim = max(1, min(int(limit), max_keep))
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            '''
+            SELECT item_id, content, content_hash, source_device, content_kind, created_at
+            FROM clipboard_items WHERE global_owner_id=?
+            ORDER BY item_id DESC LIMIT ?
+            ''',
+            (global_owner_id, lim),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+
+
+async def clear_clipboard_items(global_owner_id: str = GLOBAL_OWNER_ID) -> int:
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            "DELETE FROM clipboard_items WHERE global_owner_id=?",
+            (global_owner_id,),
+        )
+        await conn.commit()
+        return int(cur.rowcount or 0)
+    finally:
+        await conn.close()
+
+
+# ==========================================
+# EVENT-DRIVEN AUTOMATION RULES
+# ==========================================
+def _hydrate_automation_rule(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(row)
+    try:
+        out["condition"] = json.loads(out.get("condition_json") or "{}")
+    except Exception:
+        out["condition"] = {}
+    try:
+        out["delivery_targets"] = json.loads(out.get("delivery_targets_json") or "[]")
+    except Exception:
+        out["delivery_targets"] = ["desktop", "mobile"]
+    out["enabled"] = bool(out.get("enabled"))
+    return out
+
+
+async def list_automation_rules(
+    event_type: Optional[str] = None,
+    enabled_only: bool = False,
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> List[Dict[str, Any]]:
+    clauses = ["global_owner_id=?"]
+    params: List[Any] = [global_owner_id]
+    if event_type:
+        clauses.append("event_type=?")
+        params.append(event_type)
+    if enabled_only:
+        clauses.append("enabled=1")
+    where_sql = " AND ".join(clauses)
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            f"SELECT * FROM automation_rules WHERE {where_sql} ORDER BY rule_id ASC",
+            params,
+        ) as cur:
+            return [_hydrate_automation_rule(dict(r)) for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+
+
+async def create_automation_rule(
+    *,
+    name: str,
+    event_type: str,
+    condition: Dict[str, Any],
+    action_mode: str = "notify",
+    delivery_targets: Optional[List[str]] = None,
+    cooldown_min: int = 15,
+    enabled: bool = True,
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> Dict[str, Any]:
+    if event_type not in ("phone_notif", "email_important", "desktop_battery"):
+        raise ValueError("event_type harus phone_notif, email_important, atau desktop_battery.")
+    amode = action_mode if action_mode in ("notify", "ai_summarize") else "notify"
+    targets = [t for t in (delivery_targets or ["desktop", "mobile"]) if t in ("desktop", "mobile", "telegram", "discord")] or ["desktop"]
+    cd = max(1, min(int(cooldown_min), 1440))
+    clean_name = (name or "").strip()[:120]
+    if not clean_name:
+        raise ValueError("Nama aturan automasi wajib diisi.")
+    now = utc_now_str()
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            '''
+            INSERT INTO automation_rules (
+                global_owner_id, name, event_type, condition_json, action_mode,
+                delivery_targets_json, cooldown_min, enabled, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''',
+            (
+                global_owner_id, clean_name, event_type,
+                json.dumps(condition or {}, ensure_ascii=False),
+                amode, json.dumps(targets), cd, 1 if enabled else 0, now,
+            ),
+        )
+        rid = int(cur.lastrowid)
+        await conn.commit()
+        async with conn.execute("SELECT * FROM automation_rules WHERE rule_id=?", (rid,)) as rcur:
+            return _hydrate_automation_rule(dict(await rcur.fetchone()))
+    finally:
+        await conn.close()
+
+
+async def toggle_automation_rule(rule_id: int, enabled: bool, global_owner_id: str = GLOBAL_OWNER_ID) -> Optional[Dict[str, Any]]:
+    conn = await get_db()
+    try:
+        await conn.execute(
+            "UPDATE automation_rules SET enabled=? WHERE rule_id=? AND global_owner_id=?",
+            (1 if enabled else 0, int(rule_id), global_owner_id),
+        )
+        await conn.commit()
+        async with conn.execute(
+            "SELECT * FROM automation_rules WHERE rule_id=? AND global_owner_id=?",
+            (int(rule_id), global_owner_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return _hydrate_automation_rule(dict(row)) if row else None
+    finally:
+        await conn.close()
+
+
+async def delete_automation_rule(rule_id: int, global_owner_id: str = GLOBAL_OWNER_ID) -> bool:
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            "DELETE FROM automation_rules WHERE rule_id=? AND global_owner_id=?",
+            (int(rule_id), global_owner_id),
+        )
+        await conn.commit()
+        return cur.rowcount > 0
+    finally:
+        await conn.close()
+
+
+async def mark_automation_triggered(rule_id: int, global_owner_id: str = GLOBAL_OWNER_ID):
+    conn = await get_db()
+    try:
+        await conn.execute(
+            "UPDATE automation_rules SET last_triggered_at=? WHERE rule_id=? AND global_owner_id=?",
+            (utc_now_str(), int(rule_id), global_owner_id),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+
+# ==========================================
+# INTERACTIVE UI WIDGETS (<ui-widget>)
+# ==========================================
+async def save_ui_widgets_for_message(
+    message_id: Optional[int],
+    widgets: List[Dict[str, Any]],
+    persona_slug: str = "assistant",
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> List[Dict[str, Any]]:
+    if not widgets:
+        return []
+    now = utc_now_str()
+    clean_persona = (persona_slug or "assistant").strip().lower() or "assistant"
+    conn = await get_db()
+    try:
+        for w in widgets:
+            await conn.execute(
+                """
+                INSERT OR REPLACE INTO ui_widgets (
+                    widget_id, message_id, global_owner_id, persona_slug,
+                    title, height, html_content, content_bytes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    w["widget_id"],
+                    int(message_id) if message_id else None,
+                    global_owner_id,
+                    clean_persona,
+                    w["title"],
+                    int(w["height"]),
+                    w["html"],
+                    int(w["content_bytes"]),
+                    now,
+                ),
+            )
+        await conn.commit()
+    finally:
+        await conn.close()
+    return widgets
+
+
+async def get_ui_widget(
+    widget_id: str,
+    global_owner_id: str = GLOBAL_OWNER_ID,
+) -> Optional[Dict[str, Any]]:
+    conn = await get_db()
+    try:
+        async with conn.execute(
+            """
+            SELECT widget_id, message_id, persona_slug, title, height, html_content, content_bytes, created_at
+            FROM ui_widgets
+            WHERE widget_id=? AND global_owner_id=?
+            """,
+            (widget_id.strip(), global_owner_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+    finally:
+        await conn.close()

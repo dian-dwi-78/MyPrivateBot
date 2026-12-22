@@ -925,3 +925,56 @@ registry.register(ToolSpec(
     handler=_handle_mobile_recent_notifications,
     summary_builder=lambda a: f"Baca {a.limit} notifikasi HP terbaru (only_important={a.only_important})"
 ))
+
+
+class ClipboardSendArgs(BaseModel):
+    model_config = {"extra": "forbid"}
+    content: str = Field(..., min_length=1, max_length=8000, description="Teks, perintah, atau link yang dikirim ke Universal Clipboard")
+
+
+async def _handle_clipboard_read(args: EmptyArgs, ctx: Dict[str, Any]) -> str:
+    feats = await db.get_feature_settings()
+    if not feats.get("clipboard_sync_enabled", True):
+        return "Fitur Universal Clipboard sedang dinonaktifkan oleh Owner."
+    items = await db.list_clipboard_items(limit=5)
+    if not items:
+        return "Belum ada riwayat Universal Clipboard yang tersinkron."
+    lines = []
+    for it in items:
+        prev = (it.get("content") or "").replace("\n", " ")[:180]
+        lines.append(f"- [#{it['item_id']} | {it['source_device']} | {it['content_kind']}] {prev}")
+    return "Riwayat Clipboard Terbaru:\n" + "\n".join(lines)
+
+
+async def _handle_clipboard_send(args: ClipboardSendArgs, ctx: Dict[str, Any]) -> str:
+    feats = await db.get_feature_settings()
+    if not feats.get("clipboard_sync_enabled", True):
+        return "Fitur Universal Clipboard sedang dinonaktifkan oleh Owner."
+    item = await db.save_clipboard_item(content=args.content, source_device=f"assistant:{ctx.get('platform', 'core')}")
+    from core.mobile_push import publish_mobile_event
+    publish_mobile_event({
+        "type": "clipboard_updated",
+        "item_id": item["item_id"],
+        "source_device": item["source_device"],
+        "content_hash": item["content_hash"],
+    })
+    return f"Teks berhasil dikirim ke Universal Clipboard (dari {item['source_device']})."
+
+
+registry.register(ToolSpec(
+    name="clipboard_read",
+    description="Membaca item terbaru di Universal Clipboard lintas perangkat (R1).",
+    risk_level=RiskLevel.R1,
+    args_schema=EmptyArgs,
+    handler=_handle_clipboard_read,
+    summary_builder=lambda _: "Baca riwayat Universal Clipboard"
+))
+
+registry.register(ToolSpec(
+    name="clipboard_send",
+    description="Mengirim teks atau potongan perintah ke Universal Clipboard lintas perangkat (R1).",
+    risk_level=RiskLevel.R1,
+    args_schema=ClipboardSendArgs,
+    handler=_handle_clipboard_send,
+    summary_builder=lambda a: f"Kirim ke clipboard ({len(a.content)} karakter)"
+))

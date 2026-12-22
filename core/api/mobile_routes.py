@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import core.config as core_cfg
 import core.database as db
@@ -38,7 +38,9 @@ _REPLY_MODES = ("auto", "short", "detailed")
 
 
 def _clean_text_for_speech(text: str) -> Tuple[str, str]:
-    txt = str(text or "")
+    from core.ui_sandbox import strip_ui_markers_for_speech
+
+    txt = strip_ui_markers_for_speech(str(text or ""))
     txt = re.sub(r"\*{1,2}\([^()]*\)\*{1,2}|\([^()]*\)", " ", txt)
     txt = re.sub(r"```[\s\S]*?```", " ", txt)
     txt = re.sub(r"`([^`]+)`", r"\1", txt)
@@ -303,20 +305,65 @@ async def get_mobile_state(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
 @mobile_router.get("/history")
 async def get_mobile_chat_history(
     limit: int = 40,
+    before_id: Optional[int] = None,
     auth: Dict[str, Any] = Depends(verify_mobile_auth),
 ):
     lim = max(1, min(int(limit), 100))
     active = await db.get_active_persona()
     p_slug = active.get("slug", "assistant")
-    rows = await db.load_owner_history_with_ids(GLOBAL_OWNER_ID, limit=lim, persona_slug=p_slug)
-    latest_id = max((m["id"] for m in rows), default=0)
+    win = await db.load_owner_history_window(
+        GLOBAL_OWNER_ID,
+        limit=lim,
+        persona_slug=p_slug,
+        before_id=before_id,
+    )
     return {
+        "persona_slug": p_slug,
         "active_persona": {
             "slug": p_slug,
             "display_name": active.get("display_name", BOT_NAME),
         },
-        "latest_msg_id": latest_id,
-        "messages": [{"id": m["id"], "role": m["role"], "content": m["content"]} for m in rows],
+        "has_older": win["has_older"],
+        "oldest_msg_id": win["oldest_msg_id"],
+        "latest_msg_id": win["latest_msg_id"],
+        "messages": win["messages"],
+    }
+
+
+@mobile_router.get("/ui/{widget_id}/document")
+async def get_mobile_ui_widget_document(
+    widget_id: str,
+    theme: str = "dark",
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.ui_sandbox import build_sandbox_shell_html, create_android_bridge_token
+
+    w = await db.get_ui_widget(widget_id, GLOBAL_OWNER_ID)
+    if not w:
+        raise HTTPException(status_code=404, detail="Widget UI tidak ditemukan")
+    feats = await db.get_feature_settings()
+    default_theme = feats.get("ui_sandbox_default_theme", "auto")
+    if default_theme in ("dark", "light"):
+        clean_theme = default_theme
+    else:
+        clean_theme = "light" if (theme or "").strip().lower() == "light" else "dark"
+    allow_send = bool(feats.get("ui_sandbox_allow_send", True))
+    bridge_token = create_android_bridge_token()
+    srcdoc = build_sandbox_shell_html(
+        widget_id=w["widget_id"],
+        raw_html=w["html_content"],
+        initial_height=int(w.get("height") or 360),
+        theme=clean_theme,
+        android_bridge_token=bridge_token,
+        allow_send=allow_send,
+    )
+    return {
+        "widget_id": w["widget_id"],
+        "title": w["title"],
+        "height": int(w.get("height") or 360),
+        "allow_send": allow_send,
+        "srcdoc": srcdoc,
+        "bridge_token": bridge_token,
     }
 
 
@@ -409,6 +456,7 @@ async def mobile_chat_endpoint(req: MobileChatRequest, auth: Dict[str, Any] = De
         "persona": {"slug": active.get("slug", "assistant"), "display_name": active.get("display_name", BOT_NAME)},
         "approval_requests": res.approval_requests or [],
         "attachments": res.attachments or [],
+        "ui_widgets": res.ui_widgets or [],
         "media_card": res.media_card,
         "task_id": res.task_id,
     }
@@ -521,6 +569,11 @@ async def ingest_phone_notifications(
 
     inserted = await db.store_mobile_notifications(auth["device_id"], sanitized_items)
     classified, digest = await _classify_notifications_locally(inserted)
+    try:
+        from core.automations import evaluate_phone_notif_triggers
+        await evaluate_phone_notif_triggers(classified)
+    except Exception as auto_n_err:
+        print(f"[AUTOMATION NOTIF WARN] {auto_n_err}")
     desktop_sync_items = [r for r in classified if r.get("priority") != "low"]
     important_alerts = [
         {
@@ -1266,3 +1319,148 @@ async def mobile_media_download_job(
         raise HTTPException(status_code=422, detail=str(re_err))
     res["download_url"] = build_public_download_url(res["download_path"], str(request.base_url))
     return res
+
+
+# ==========================================
+# PUBLIC FEATURES: SETTINGS, CLIPBOARD, AUTOMATIONS
+# ==========================================
+class MobileFeatureSettingsPatch(BaseModel):
+    clipboard_sync_enabled: Optional[bool] = None
+    clipboard_history_limit: Optional[int] = None
+    automations_enabled: Optional[bool] = None
+    ui_sandbox_enabled: Optional[bool] = None
+    ui_sandbox_default_theme: Optional[str] = None
+    ui_sandbox_allow_send: Optional[bool] = None
+
+
+class MobileClipboardPushRequest(BaseModel):
+    content: str = Field(..., max_length=12000)
+    source_device: Optional[str] = "android"
+
+
+class MobileAutomationUpsertRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    event_type: str = Field(..., pattern=r"^(phone_notif|email_important|desktop_battery)$")
+    condition: Dict[str, Any] = {}
+    action_mode: str = Field(default="notify")
+    delivery_targets: List[str] = ["desktop", "mobile"]
+    cooldown_min: int = Field(default=15, ge=1, le=1440)
+
+
+class MobileBatteryTriggerRequest(BaseModel):
+    battery_pct: int = Field(..., ge=0, le=100)
+    on_battery: Optional[bool] = None
+
+
+@mobile_router.get("/features")
+async def mobile_get_features(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    feats = await db.get_feature_settings()
+    return {"status": "ok", **feats}
+
+
+@mobile_router.post("/features")
+async def mobile_update_features(
+    req: MobileFeatureSettingsPatch,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        patch = req.model_dump(exclude_unset=True)
+        feats = await db.update_feature_settings(patch)
+        return {"status": "ok", **feats}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@mobile_router.get("/clipboard")
+async def mobile_get_clipboard(limit: int = 20, auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    feats = await db.get_feature_settings()
+    enabled = bool(feats.get("clipboard_sync_enabled", True))
+    hist_limit = int(feats.get("clipboard_history_limit", 50))
+    items = await db.list_clipboard_items(limit=limit) if enabled else []
+    return {"status": "ok", "enabled": enabled, "limit": hist_limit, "items": items}
+
+
+@mobile_router.post("/clipboard")
+async def mobile_push_clipboard(
+    req: MobileClipboardPushRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    feats = await db.get_feature_settings()
+    if not feats.get("clipboard_sync_enabled", True):
+        raise HTTPException(status_code=403, detail="Fitur Universal Clipboard sedang dinonaktifkan.")
+    try:
+        item = await db.save_clipboard_item(content=req.content, source_device=req.source_device or "android")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if not item.get("deduplicated"):
+        from core.mobile_push import publish_mobile_event
+        publish_mobile_event({
+            "type": "clipboard_updated",
+            "item_id": item["item_id"],
+            "source_device": item["source_device"],
+            "content_hash": item["content_hash"],
+        })
+    return {"status": "ok", "item": item}
+
+
+@mobile_router.delete("/clipboard")
+async def mobile_clear_clipboard(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    deleted = await db.clear_clipboard_items(GLOBAL_OWNER_ID)
+    return {"status": "ok", "deleted": deleted}
+
+
+@mobile_router.get("/automations")
+async def mobile_list_automations(auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    feats = await db.get_feature_settings()
+    return {
+        "status": "ok",
+        "enabled": bool(feats.get("automations_enabled", True)),
+        "rules": await db.list_automation_rules(),
+    }
+
+
+@mobile_router.post("/automations")
+async def mobile_create_automation(
+    req: MobileAutomationUpsertRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    try:
+        rule = await db.create_automation_rule(
+            name=req.name,
+            event_type=req.event_type,
+            condition=req.condition,
+            action_mode=req.action_mode,
+            delivery_targets=req.delivery_targets,
+            cooldown_min=req.cooldown_min,
+        )
+        return {"status": "ok", "rule": rule}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@mobile_router.post("/automations/{rule_id}/toggle")
+async def mobile_toggle_automation(rule_id: int, auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    cur = next((r for r in await db.list_automation_rules() if r["rule_id"] == rule_id), None)
+    if not cur:
+        raise HTTPException(status_code=404, detail="Aturan automasi tidak ditemukan.")
+    updated = await db.toggle_automation_rule(rule_id, not cur["enabled"])
+    return {"status": "ok", "rule": updated}
+
+
+@mobile_router.delete("/automations/{rule_id}")
+async def mobile_delete_automation(rule_id: int, auth: Dict[str, Any] = Depends(verify_mobile_auth)):
+    if not await db.delete_automation_rule(rule_id):
+        raise HTTPException(status_code=404, detail="Aturan automasi tidak ditemukan.")
+    return {"status": "deleted", "rule_id": rule_id}
+
+
+@mobile_router.post("/automations/battery")
+async def mobile_evaluate_battery_automation(
+    req: MobileBatteryTriggerRequest,
+    auth: Dict[str, Any] = Depends(verify_mobile_auth),
+):
+    from core.automations import evaluate_desktop_battery_triggers
+
+    feats = await db.get_feature_settings()
+    fired = await evaluate_desktop_battery_triggers(req.battery_pct, req.on_battery)
+    return {"status": "ok", "enabled": bool(feats.get("automations_enabled", True)), "fired": fired}

@@ -846,6 +846,11 @@ async def check_unread_important_emails():
         emails = await fetch_unread_primary_emails(max_results=5)
         if not emails:
             return
+        try:
+            from core.automations import evaluate_email_triggers
+            await evaluate_email_triggers(emails)
+        except Exception as auto_em_err:
+            print(f"[AUTOMATION EMAIL WARN] {auto_em_err}")
         raw_seen = await db.get_state("seen_triage_email_ids", "[]")
         try:
             seen_ids = json.loads(raw_seen or "[]")
