@@ -4,6 +4,20 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+val appVersionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
+val appVersionName = (findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0"
+
+val releaseKeystorePath = (findProperty("KEYSTORE_FILE") as String?) ?: System.getenv("KEYSTORE_FILE")
+val releaseKeystorePassword = (findProperty("KEYSTORE_PASSWORD") as String?) ?: System.getenv("KEYSTORE_PASSWORD")
+val releaseKeyAlias = (findProperty("KEY_ALIAS") as String?) ?: System.getenv("KEY_ALIAS")
+val releaseKeyPassword = (findProperty("KEY_PASSWORD") as String?) ?: System.getenv("KEY_PASSWORD")
+val hasReleaseSigning =
+  !releaseKeystorePath.isNullOrBlank() &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseKeystorePath).isFile
+
 android {
   namespace = "com.myprivatebot.mobile"
   compileSdk = 36
@@ -11,13 +25,27 @@ android {
     applicationId = "com.myprivatebot.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(releaseKeystorePath!!)
+        storePassword = releaseKeystorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

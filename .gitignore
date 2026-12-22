@@ -36,3 +36,9 @@ mobile_android/build/
 mobile_android/app/build/
 mobile_android/local.properties
 *.apk
+
+# Android Release Signing Credentials
+*.jks
+*.keystore
+keystore.properties
+*.credentials.env

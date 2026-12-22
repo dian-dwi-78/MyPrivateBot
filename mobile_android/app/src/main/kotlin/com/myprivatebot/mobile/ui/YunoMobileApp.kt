@@ -72,6 +72,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -131,6 +132,8 @@ import com.myprivatebot.mobile.SharedIncomingPayload
 import com.myprivatebot.mobile.audio.VoiceRecorderHelper
 import com.myprivatebot.mobile.branding.LauncherBrandingManager
 import com.myprivatebot.mobile.data.AgendaData
+import com.myprivatebot.mobile.data.AppReleaseInfo
+import com.myprivatebot.mobile.data.AppUpdater
 import com.myprivatebot.mobile.data.ApprovalItem
 import com.myprivatebot.mobile.data.AutomationRuleItem
 import com.myprivatebot.mobile.data.ClipboardSyncItem
@@ -3783,6 +3786,16 @@ private fun SettingsTab(
     var voiceTts by remember { mutableStateOf(prefs.voiceTtsAutoSpeak) }
     var autoClipSync by remember { mutableStateOf(prefs.autoClipboardSync) }
 
+    val installedVersion = remember { AppUpdater.getInstalledVersion(context) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var latestRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("") }
+    var updateErrorText by remember { mutableStateOf("") }
+    var needsInstallPermNote by remember { mutableStateOf(false) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+
     val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val raw = result.contents?.trim().orEmpty()
         if (raw.isBlank()) return@rememberLauncherForActivityResult
@@ -4208,6 +4221,201 @@ private fun SettingsTab(
                             onClick = onOpenSetupGuide,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Buka Panduan Setup Awal") }
+                    }
+                }
+
+                Card(colors = CardDefaults.cardColors(containerColor = pal.cardBgTranslucent), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Update Aplikasi", fontWeight = FontWeight.Bold, color = pal.accent)
+                            Text(
+                                "v${installedVersion.versionName} (build ${installedVersion.versionCode})",
+                                fontSize = 11.5.sp,
+                                color = pal.textSecondary,
+                            )
+                        }
+
+                        if (updateStatusText.isNotBlank()) {
+                            Text(
+                                updateStatusText,
+                                fontSize = 12.5.sp,
+                                color = if (latestRelease?.hasUpdate == true) pal.accent else pal.okText,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        if (updateErrorText.isNotBlank()) {
+                            Text(
+                                updateErrorText,
+                                fontSize = 12.sp,
+                                color = pal.dangerText,
+                            )
+                        }
+
+                        val rel = latestRelease
+                        if (rel != null && rel.hasUpdate) {
+                            val sizeMb = if (rel.assetSizeBytes > 0L) {
+                                String.format(Locale.US, " • %.1f MB", rel.assetSizeBytes.toDouble() / (1024.0 * 1024.0))
+                            } else {
+                                ""
+                            }
+                            Text(
+                                "Tersedia v${rel.versionName}${if (rel.versionCode > 0L) " (build ${rel.versionCode})" else ""}$sizeMb",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = pal.textPrimary,
+                            )
+                            if (rel.releaseNotes.isNotBlank()) {
+                                Text(
+                                    rel.releaseNotes,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = pal.textSecondary,
+                                )
+                            }
+                            if (isDownloadingUpdate) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LinearProgressIndicator(
+                                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = pal.accent,
+                                        trackColor = pal.cardAltBg,
+                                    )
+                                    Text(
+                                        "Mengunduh... ${(downloadProgress * 100).toInt()}%",
+                                        fontSize = 11.sp,
+                                        color = pal.textSecondary,
+                                    )
+                                }
+                            }
+                            if (needsInstallPermNote) {
+                                Text(
+                                    "Aktifkan izin \"Install aplikasi tidak dikenal\" sekali untuk MyPrivateBot, lalu ketuk \"Unduh & Install\" lagi.",
+                                    fontSize = 11.5.sp,
+                                    color = pal.textSecondary,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val existingFile = downloadedApkFile
+                                        if (needsInstallPermNote && existingFile != null && existingFile.isFile) {
+                                            val installRes = AppUpdater.installApk(context, existingFile)
+                                            if (installRes.needsPermission) {
+                                                updateStatusText = "Menunggu izin install aplikasi tidak dikenal."
+                                            } else if (installRes.started) {
+                                                needsInstallPermNote = false
+                                                updateErrorText = ""
+                                                updateStatusText = "Membuka installer v${rel.versionName}..."
+                                            } else {
+                                                updateErrorText = installRes.error ?: "Gagal membuka installer."
+                                            }
+                                            return@Button
+                                        }
+                                        isDownloadingUpdate = true
+                                        downloadProgress = 0f
+                                        updateErrorText = ""
+                                        needsInstallPermNote = false
+                                        scope.launch {
+                                            val dlRes = AppUpdater.downloadApk(context, rel) { pct ->
+                                                downloadProgress = pct
+                                            }
+                                            isDownloadingUpdate = false
+                                            dlRes.onSuccess { file ->
+                                                downloadedApkFile = file
+                                                val installRes = AppUpdater.installApk(context, file)
+                                                if (installRes.needsPermission) {
+                                                    needsInstallPermNote = true
+                                                    updateStatusText = "Izin install diperlukan sebelum memasang APK."
+                                                } else if (installRes.started) {
+                                                    updateStatusText = "Membuka installer v${rel.versionName}..."
+                                                } else {
+                                                    updateErrorText = installRes.error ?: "Gagal membuka installer APK."
+                                                }
+                                            }.onFailure { err ->
+                                                updateErrorText = err.message ?: "Gagal mengunduh APK."
+                                            }
+                                        }
+                                    },
+                                    enabled = !isDownloadingUpdate && rel.downloadUrl.isNotBlank(),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        when {
+                                            isDownloadingUpdate -> "Mengunduh..."
+                                            needsInstallPermNote && downloadedApkFile?.isFile == true -> "Lanjut Install"
+                                            else -> "Unduh & Install"
+                                        },
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { AppUpdater.openReleasePage(context, rel.releaseUrl) },
+                                ) {
+                                    Text("Halaman Rilis", fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            if (needsInstallPermNote) {
+                                Text(
+                                    "Aktifkan izin \"Install aplikasi tidak dikenal\" sekali untuk MyPrivateBot saat pemasangan pertama.",
+                                    fontSize = 11.5.sp,
+                                    color = pal.textSecondary,
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    isCheckingUpdate = true
+                                    updateErrorText = ""
+                                    updateStatusText = ""
+                                    needsInstallPermNote = false
+                                    scope.launch {
+                                        val res = AppUpdater.checkLatestRelease(context)
+                                        isCheckingUpdate = false
+                                        res.onSuccess { info ->
+                                            latestRelease = info
+                                            downloadedApkFile = null
+                                            updateStatusText = if (info.hasUpdate) {
+                                                "Update baru tersedia!"
+                                            } else {
+                                                "Sudah versi terbaru (v${installedVersion.versionName})."
+                                            }
+                                        }.onFailure { err ->
+                                            latestRelease = null
+                                            updateErrorText = err.message ?: "Gagal memeriksa update."
+                                        }
+                                    }
+                                },
+                                enabled = !isCheckingUpdate && !isDownloadingUpdate,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (isCheckingUpdate) "Memeriksa..." else "Cek Update", fontSize = 12.sp)
+                            }
+                            if (rel == null || !rel.hasUpdate) {
+                                OutlinedButton(
+                                    onClick = { AppUpdater.openReleasePage(context, rel?.releaseUrl.orEmpty()) },
+                                ) {
+                                    Text("Halaman Rilis", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Text(
+                            "Pemasangan langsung pertama kali memerlukan izin \"Install aplikasi tidak dikenal\" dari pengaturan Android.",
+                            fontSize = 11.sp,
+                            color = pal.textSecondary,
+                        )
                     }
                 }
             }
