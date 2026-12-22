@@ -179,18 +179,32 @@ def _extract_size_estimate(fmt: Dict[str, Any], duration_sec: Optional[float]) -
     return None
 
 
+def _effective_short_height(fmt: Dict[str, Any]) -> Optional[int]:
+    """Returns short-side resolution so vertical Reels (720x1280) map to 720p, not 1280p."""
+    w = fmt.get("width")
+    h = fmt.get("height")
+    if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+        return min(w, h)
+    if isinstance(h, int) and h >= 144:
+        return h
+    return None
+
+
 def _build_format_options(info: Dict[str, Any], has_ffmpeg: bool) -> List[Dict[str, Any]]:
     duration = info.get("duration")
     dur_val = float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
     raw_formats = info.get("formats") or []
 
     video_fmts: List[Dict[str, Any]] = []
+    combined_fmts: List[Dict[str, Any]] = []
     best_audio_size: Optional[float] = None
     best_audio_abr: float = 0.0
+    best_audio_id: Optional[str] = None
 
     for f in raw_formats:
         if not isinstance(f, dict):
             continue
+        fid = str(f.get("format_id") or "").strip()
         vcodec = f.get("vcodec") or "none"
         acodec = f.get("acodec") or "none"
         if vcodec == "none" and acodec != "none":
@@ -199,57 +213,91 @@ def _build_format_options(info: Dict[str, Any], has_ffmpeg: bool) -> List[Dict[s
             if abr >= best_audio_abr:
                 best_audio_abr = abr
                 best_audio_size = est
+                if fid:
+                    best_audio_id = fid
         elif vcodec != "none":
-            height = f.get("height")
-            if isinstance(height, int) and height >= 144:
-                video_fmts.append(f)
+            sh = _effective_short_height(f)
+            if sh is not None and sh >= 144:
+                f_copy = dict(f)
+                f_copy["_short_h"] = sh
+                video_fmts.append(f_copy)
+                if acodec != "none":
+                    combined_fmts.append(f_copy)
+            elif acodec != "none":
+                combined_fmts.append(dict(f))
+        elif acodec == "none" and (f.get("ext") or "") == "mp4" and fid:
+            combined_fmts.append(dict(f))
 
     options: List[Dict[str, Any]] = []
-    available_heights = sorted({int(f["height"]) for f in video_fmts}, reverse=True)
 
-    chosen_heights: List[int] = []
-    for target in _TARGET_HEIGHTS:
-        if any(h >= target for h in available_heights):
-            chosen_heights.append(target)
-    if not chosen_heights and available_heights:
-        chosen_heights.append(available_heights[0])
-    if len(chosen_heights) == 1 and available_heights and min(available_heights) < chosen_heights[0]:
-        chosen_heights.append(min(available_heights))
+    if has_ffmpeg and video_fmts:
+        available_heights = sorted({int(f["_short_h"]) for f in video_fmts}, reverse=True)
+        chosen_heights: List[int] = []
+        for target in _TARGET_HEIGHTS:
+            if any(h >= target for h in available_heights):
+                chosen_heights.append(target)
+        if not chosen_heights and available_heights:
+            chosen_heights.append(available_heights[0])
+        if len(chosen_heights) == 1 and available_heights and min(available_heights) < chosen_heights[0]:
+            chosen_heights.append(min(available_heights))
 
-    for h in chosen_heights[:4]:
-        candidates = [f for f in video_fmts if int(f.get("height") or 0) <= h]
-        est_total: Optional[float] = None
-        if candidates:
+        seen_fids = set()
+        for h in chosen_heights[:4]:
+            candidates = [f for f in video_fmts if int(f["_short_h"]) <= h]
+            if not candidates:
+                continue
             prefer = [f for f in candidates if (f.get("ext") or "") == "mp4"] or candidates
-            pick = max(prefer, key=lambda x: (int(x.get("height") or 0), float(x.get("tbr") or 0.0)))
+            pick = max(prefer, key=lambda x: (int(x["_short_h"]), float(x.get("tbr") or 0.0)))
+            pick_fid = str(pick.get("format_id") or "").strip()
+            if pick_fid and pick_fid in seen_fids:
+                continue
+            if pick_fid:
+                seen_fids.add(pick_fid)
+
             v_est = _extract_size_estimate(pick, dur_val)
+            est_total: Optional[float] = None
             if v_est:
                 if (pick.get("acodec") or "none") == "none" and best_audio_size:
                     est_total = v_est + best_audio_size
                 else:
                     est_total = v_est
-        if est_total and est_total > MAX_FILE_BYTES * 1.15:
-            continue
-        if has_ffmpeg:
-            fmt_spec = f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={h}]+bestaudio/best[height<={h}][ext=mp4]/best[height<={h}]"
-            ext = "mp4"
-        else:
-            fmt_spec = f"best[height<={h}][ext=mp4]/best[height<={h}]"
-            ext = "mp4"
+            if est_total and est_total > MAX_FILE_BYTES * 1.15:
+                continue
+
+            if pick_fid and (pick.get("acodec") or "none") == "none" and best_audio_id:
+                fmt_spec = f"{pick_fid}+{best_audio_id}/best[ext=mp4]/best"
+            elif pick_fid:
+                fmt_spec = f"{pick_fid}/best[ext=mp4]/best"
+            else:
+                fmt_spec = f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best"
+
+            actual_h = int(pick["_short_h"])
+            options.append({
+                "id": f"v{actual_h}",
+                "label": f"{actual_h}p MP4",
+                "kind": "video",
+                "height": actual_h,
+                "ext": "mp4",
+                "format_spec": fmt_spec,
+                "est_size_label": _format_size(est_total),
+            })
+    elif combined_fmts:
+        best_comb = combined_fmts[-1]
+        est_c = _extract_size_estimate(best_comb, dur_val)
         options.append({
-            "id": f"v{h}",
-            "label": f"{h}p MP4",
+            "id": "vbest",
+            "label": "Video MP4 (Best)",
             "kind": "video",
-            "height": h,
-            "ext": ext,
-            "format_spec": fmt_spec,
-            "est_size_label": _format_size(est_total),
+            "height": None,
+            "ext": "mp4",
+            "format_spec": "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+            "est_size_label": _format_size(est_c) if est_c else "maks 100 MB",
         })
 
     if not options:
         options.append({
             "id": "vbest",
-            "label": "Video (Best)",
+            "label": "Video MP4 (Best)",
             "kind": "video",
             "height": None,
             "ext": "mp4",
@@ -259,23 +307,25 @@ def _build_format_options(info: Dict[str, Any], has_ffmpeg: bool) -> List[Dict[s
 
     if has_ffmpeg:
         audio_est = (192.0 * 1000.0 / 8.0 * dur_val) if dur_val else best_audio_size
+        aud_spec = f"{best_audio_id}/bestaudio/best" if best_audio_id else "bestaudio/best"
         options.append({
             "id": "mp3",
             "label": "MP3 (Audio)",
             "kind": "audio",
             "height": None,
             "ext": "mp3",
-            "format_spec": "bestaudio/best",
+            "format_spec": aud_spec,
             "est_size_label": _format_size(audio_est),
         })
     else:
+        aud_spec = f"{best_audio_id}/bestaudio[ext=m4a]/bestaudio/best" if best_audio_id else "bestaudio[ext=m4a]/bestaudio/best"
         options.append({
             "id": "audio",
             "label": "Audio (M4A)",
             "kind": "audio",
             "height": None,
             "ext": "m4a",
-            "format_spec": "bestaudio[ext=m4a]/bestaudio/best",
+            "format_spec": aud_spec,
             "est_size_label": _format_size(best_audio_size),
         })
 
